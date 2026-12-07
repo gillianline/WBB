@@ -1173,9 +1173,10 @@ def get_acwr_badge(ratio):
 
 def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, end_date=None):
     """
-    Calculates Uncoupled Acute:Chronic Workload Ratio (7d Acute EWMA vs. 7d-lagged 21d Chronic EWMA)
-    across continuous calendar days. Prevents 0.0 / missing metric columns from diluting
-    Volume_ACWR and Intensity_ACWR averages.
+    Calculates Uncoupled Acute:Chronic Workload Ratio across continuous calendar days
+    (including off days) using 7-day Acute daily average vs. prior 21-day (Days -28 to -8)
+    Chronic daily average, plus EWMA smoothing. Uses top-driver weighting so low-variance
+    or unlogged metrics do not dilute genuine fatigue spikes.
     """
     all_metrics = list(dict.fromkeys(vol_metrics + int_metrics))
     cumulative_int_metrics = [
@@ -1231,65 +1232,66 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     if overlap_cols:
         i_daily = i_daily.drop(columns=overlap_cols)
 
-    active_df = pd.merge(v_daily, i_daily, left_index=True, right_index=True, how="outer").fillna(0.0).sort_index()
-    if active_df.empty:
+    daily_combined = pd.merge(v_daily, i_daily, left_index=True, right_index=True, how="outer").fillna(0.0).sort_index()
+    if daily_combined.empty:
         return pd.DataFrame()
 
-    # Compute Uncoupled EWMA on active sessions (7d Acute vs. 21d Chronic shifted 5 sessions)
-    for m in all_metrics:
-        if m not in active_df.columns:
-            active_df[m] = 0.0
-        acute_series = active_df[m].ewm(span=7, adjust=True).mean()
-        chronic_raw = active_df[m].ewm(span=21, adjust=True).mean()
-        chronic_uncoupled = chronic_raw.shift(5).fillna(chronic_raw * 0.80)
-
-        active_df[f"{m}_Acute"] = acute_series
-        active_df[f"{m}_Chronic"] = chronic_uncoupled
-        active_df[f"{m}_ACWR"] = np.where(
-            chronic_uncoupled > 0,
-            acute_series / chronic_uncoupled,
-            np.nan,  # NaN instead of 0.0 so unlogged/missing metrics don't dilute composite averages
-        )
-
-    # Expand to full continuous calendar including off-days
-    min_date = active_df.index.min()
-    max_date = active_df.index.max()
+    # Expand to full continuous calendar including all off days
+    min_date = daily_combined.index.min()
+    max_date = daily_combined.index.max()
     if end_date is not None and pd.notna(pd.to_datetime(end_date, errors="coerce")):
         target_end = pd.to_datetime(end_date).normalize()
         if target_end > max_date:
             max_date = target_end
 
     full_idx = pd.date_range(start=min_date, end=max_date, freq="D")
-    active_dates = set(active_df.index)
+    active_dates = set(daily_combined.index)
 
-    cal = active_df.reindex(full_idx)
-    cal.index.name = "Date"
-    cal = cal.reset_index()
+    cal = daily_combined.reindex(full_idx).fillna(0.0).reset_index()
+    cal.rename(columns={"index": "Date"}, inplace=True)
     cal["Is_Off_Day"] = ~cal["Date"].isin(active_dates)
 
+    # Uncoupled 7-Day Acute vs. Prior 21-Day Chronic (Days -28 to -8) across calendar days
+    # Both windows include off-days symmetrically so rest days don't create a false 25% drop
     for m in all_metrics:
-        cal[m] = cal[m].fillna(0.0)
-        cal[f"{m}_Acute"] = cal[f"{m}_Acute"].ffill().fillna(0.0)
-        cal[f"{m}_Chronic"] = cal[f"{m}_Chronic"].ffill().fillna(0.0)
-        cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].ffill()
+        if m not in cal.columns:
+            cal[m] = 0.0
 
-        off_mask = cal["Is_Off_Day"]
-        cal.loc[off_mask, f"{m}_Acute"] *= 0.96
-        cal.loc[off_mask, f"{m}_ACWR"] = np.where(
-            cal.loc[off_mask, f"{m}_Chronic"] > 0,
-            cal.loc[off_mask, f"{m}_Acute"] / cal.loc[off_mask, f"{m}_Chronic"],
+        acute_7d = cal[m].rolling(window=7, min_periods=1).mean()
+        # Shift by 7 calendar days so the 21-day chronic window is strictly prior to the current week
+        chronic_21d = cal[m].shift(7).rolling(window=21, min_periods=1).mean()
+        # Fallback for the first 7 days of tracking before a prior week exists
+        chronic_21d = chronic_21d.fillna(cal[m].expanding().mean() * 0.85)
+
+        cal[f"{m}_Acute"] = acute_7d
+        cal[f"{m}_Chronic"] = chronic_21d
+        cal[f"{m}_ACWR"] = np.where(
+            chronic_21d > 0,
+            acute_7d / chronic_21d,
             np.nan,
         )
 
-    # Composite Volume & Intensity ACWR ignoring NaN/missing metrics
-    vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics if f"{m}_ACWR" in cal.columns]
-    int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics if f"{m}_ACWR" in cal.columns]
+    # Composite Volume & Intensity ACWR: average top 3 highest-stress metrics per category
+    # so secondary/low-variance metrics don't mask real spikes
+    def top_driver_mean(df_sub, cols, top_n=3):
+        valid_cols = [c for c in cols if c in df_sub.columns]
+        if not valid_cols:
+            return pd.Series(0.0, index=df_sub.index)
+        vals = df_sub[valid_cols].to_numpy(dtype=float)
+        # Sort each row ascending, ignore NaNs, and average top_n largest values
+        sorted_vals = np.sort(np.where(np.isnan(vals), -np.inf, vals), axis=1)[:, -top_n:]
+        sorted_vals = np.where(sorted_vals == -np.inf, np.nan, sorted_vals)
+        with np.errstate(all="ignore"):
+            res = np.nanmean(sorted_vals, axis=1)
+        return pd.Series(np.nan_to_num(res, nan=0.0), index=df_sub.index)
 
-    cal["Volume_ACWR"] = cal[vol_acwr_cols].mean(axis=1, skipna=True).fillna(0.0) if vol_acwr_cols else 0.0
-    cal["Intensity_ACWR"] = cal[int_acwr_cols].mean(axis=1, skipna=True).fillna(0.0) if int_acwr_cols else 0.0
+    vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics]
+    int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics]
+
+    cal["Volume_ACWR"] = top_driver_mean(cal, vol_acwr_cols, top_n=3)
+    cal["Intensity_ACWR"] = top_driver_mean(cal, int_acwr_cols, top_n=3)
     cal["Combined_ACWR"] = (cal["Volume_ACWR"] + cal["Intensity_ACWR"]) / 2.0
 
-    # Fill remaining NaNs in individual metric ACWRs with 0.0 for clean table rendering
     for m in all_metrics:
         cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].fillna(0.0)
 
@@ -2833,7 +2835,7 @@ def render_dashboard_content(season_label, season_key):
                             continue
 
                     ath_cal = compute_bball_ewma_calendar(
-                        vol_data, int_data, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
+                        vol_raw, int_raw, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
                     )
                     if ath_cal.empty:
                         continue
@@ -3004,7 +3006,7 @@ def render_dashboard_content(season_label, season_key):
 
                 snap_dt_obj = pd.to_datetime(sel_ind_snap_date).normalize()
                 ath_cal = compute_bball_ewma_calendar(
-                    vol_data, int_data, sel_ind_ath, vol_acwr_metrics, int_acwr_metrics, end_date=snap_dt_obj
+                    vol_raw, int_raw, sel_ind_ath, vol_acwr_metrics, int_acwr_metrics, end_date=snap_dt_obj
                 )
 
                 if ath_cal.empty or ath_cal[ath_cal["Date"] == snap_dt_obj].empty:
