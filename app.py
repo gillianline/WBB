@@ -1173,10 +1173,10 @@ def get_acwr_badge(ratio):
 
 def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, end_date=None):
     """
-    Calculates 7d (Acute) and 28d (Chronic) EWMA and ACWR ratios across continuous
-    calendar days (including off days). Computes columns for all metrics so UI tables
-    never hit a KeyError, while excluding non-cumulative Max Speed from the composite
-    Intensity_ACWR average.
+    Calculates Uncoupled Acute:Chronic Workload Ratio (7d Acute EWMA divided by
+    7-day lagged 28d Chronic EWMA) on active session days, then forward-fills
+    across calendar off-days (with a mild 5% daily recovery decay on off-days)
+    so rest days don't artificially erase 25% of acute fatigue overnight.
     """
     all_metrics = list(dict.fromkeys(vol_metrics + int_metrics))
     cumulative_int_metrics = [
@@ -1232,38 +1232,60 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     if overlap_cols:
         i_daily = i_daily.drop(columns=overlap_cols)
 
-    daily_combined = pd.merge(v_daily, i_daily, left_index=True, right_index=True, how="outer").fillna(0.0).sort_index()
-
-    if daily_combined.empty:
+    # 1. Compute EWMA across ACTIVE session days first so off-days don't drop Acute by 25%
+    active_df = pd.merge(v_daily, i_daily, left_index=True, right_index=True, how="outer").fillna(0.0).sort_index()
+    if active_df.empty:
         return pd.DataFrame()
 
-    min_date = daily_combined.index.min()
-    max_date = daily_combined.index.max()
+    for m in all_metrics:
+        if m not in active_df.columns:
+            active_df[m] = 0.0
+        acute_series = active_df[m].ewm(span=7, adjust=True).mean()
+        # Uncoupled Chronic: shift chronic EWMA by 5 active sessions (~1 week) so current spikes don't inflate their own baseline
+        chronic_raw = active_df[m].ewm(span=28, adjust=True).mean()
+        chronic_uncoupled = chronic_raw.shift(5).fillna(chronic_raw * 0.85)
+
+        active_df[f"{m}_Acute"] = acute_series
+        active_df[f"{m}_Chronic"] = chronic_uncoupled
+        active_df[f"{m}_ACWR"] = np.where(
+            chronic_uncoupled > 0,
+            acute_series / chronic_uncoupled,
+            0.0,
+        )
+
+    # 2. Expand to full continuous calendar including off-days
+    min_date = active_df.index.min()
+    max_date = active_df.index.max()
     if end_date is not None and pd.notna(pd.to_datetime(end_date, errors="coerce")):
         target_end = pd.to_datetime(end_date).normalize()
         if target_end > max_date:
             max_date = target_end
 
     full_idx = pd.date_range(start=min_date, end=max_date, freq="D")
-    cal = daily_combined.reindex(full_idx).fillna(0.0).reset_index()
-    cal.rename(columns={"index": "Date"}, inplace=True)
+    active_dates = set(active_df.index)
 
-    active_dates = set(daily_combined.index)
+    cal = active_df.reindex(full_idx)
+    cal.index.name = "Date"
+    cal = cal.reset_index()
     cal["Is_Off_Day"] = ~cal["Date"].isin(active_dates)
 
-    # Compute EWMA columns for every metric in vol_metrics + int_metrics
+    # Raw daily load on off-days is 0.0
     for m in all_metrics:
-        if m not in cal.columns:
-            cal[m] = 0.0
-        cal[f"{m}_Acute"] = cal[m].ewm(span=7, adjust=True).mean()
-        cal[f"{m}_Chronic"] = cal[m].ewm(span=28, adjust=True).mean()
-        cal[f"{m}_ACWR"] = np.where(
-            cal[f"{m}_Chronic"] > 0,
-            cal[f"{m}_Acute"] / cal[f"{m}_Chronic"],
+        cal[m] = cal[m].fillna(0.0)
+        # Forward-fill Acute/Chronic/ACWR across off-days, applying a realistic 5% recovery decay per rest day
+        cal[f"{m}_Acute"] = cal[f"{m}_Acute"].ffill().fillna(0.0)
+        cal[f"{m}_Chronic"] = cal[f"{m}_Chronic"].ffill().fillna(0.0)
+        cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].ffill().fillna(0.0)
+
+        off_mask = cal["Is_Off_Day"]
+        cal.loc[off_mask, f"{m}_Acute"] *= 0.95
+        cal.loc[off_mask, f"{m}_ACWR"] = np.where(
+            cal.loc[off_mask, f"{m}_Chronic"] > 0,
+            cal.loc[off_mask, f"{m}_Acute"] / cal.loc[off_mask, f"{m}_Chronic"],
             0.0,
         )
 
-    # Composite averages use cumulative metrics only (excluding Max Speed dilution)
+    # 3. Composite Volume & Intensity ACWR (excluding Max Speed from Intensity average)
     vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics if f"{m}_ACWR" in cal.columns]
     int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics if f"{m}_ACWR" in cal.columns]
 
