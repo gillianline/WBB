@@ -1173,10 +1173,9 @@ def get_acwr_badge(ratio):
 
 def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, end_date=None):
     """
-    Calculates Uncoupled Acute:Chronic Workload Ratio (7d Acute EWMA divided by
-    7-day lagged 28d Chronic EWMA) on active session days, then forward-fills
-    across calendar off-days (with a mild 5% daily recovery decay on off-days)
-    so rest days don't artificially erase 25% of acute fatigue overnight.
+    Calculates Uncoupled Acute:Chronic Workload Ratio (7d Acute EWMA vs. 7d-lagged 21d Chronic EWMA)
+    across continuous calendar days. Prevents 0.0 / missing metric columns from diluting
+    Volume_ACWR and Intensity_ACWR averages.
     """
     all_metrics = list(dict.fromkeys(vol_metrics + int_metrics))
     cumulative_int_metrics = [
@@ -1232,28 +1231,27 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     if overlap_cols:
         i_daily = i_daily.drop(columns=overlap_cols)
 
-    # 1. Compute EWMA across ACTIVE session days first so off-days don't drop Acute by 25%
     active_df = pd.merge(v_daily, i_daily, left_index=True, right_index=True, how="outer").fillna(0.0).sort_index()
     if active_df.empty:
         return pd.DataFrame()
 
+    # Compute Uncoupled EWMA on active sessions (7d Acute vs. 21d Chronic shifted 5 sessions)
     for m in all_metrics:
         if m not in active_df.columns:
             active_df[m] = 0.0
         acute_series = active_df[m].ewm(span=7, adjust=True).mean()
-        # Uncoupled Chronic: shift chronic EWMA by 5 active sessions (~1 week) so current spikes don't inflate their own baseline
-        chronic_raw = active_df[m].ewm(span=28, adjust=True).mean()
-        chronic_uncoupled = chronic_raw.shift(5).fillna(chronic_raw * 0.85)
+        chronic_raw = active_df[m].ewm(span=21, adjust=True).mean()
+        chronic_uncoupled = chronic_raw.shift(5).fillna(chronic_raw * 0.80)
 
         active_df[f"{m}_Acute"] = acute_series
         active_df[f"{m}_Chronic"] = chronic_uncoupled
         active_df[f"{m}_ACWR"] = np.where(
             chronic_uncoupled > 0,
             acute_series / chronic_uncoupled,
-            0.0,
+            np.nan,  # NaN instead of 0.0 so unlogged/missing metrics don't dilute composite averages
         )
 
-    # 2. Expand to full continuous calendar including off-days
+    # Expand to full continuous calendar including off-days
     min_date = active_df.index.min()
     max_date = active_df.index.max()
     if end_date is not None and pd.notna(pd.to_datetime(end_date, errors="coerce")):
@@ -1269,29 +1267,31 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     cal = cal.reset_index()
     cal["Is_Off_Day"] = ~cal["Date"].isin(active_dates)
 
-    # Raw daily load on off-days is 0.0
     for m in all_metrics:
         cal[m] = cal[m].fillna(0.0)
-        # Forward-fill Acute/Chronic/ACWR across off-days, applying a realistic 5% recovery decay per rest day
         cal[f"{m}_Acute"] = cal[f"{m}_Acute"].ffill().fillna(0.0)
         cal[f"{m}_Chronic"] = cal[f"{m}_Chronic"].ffill().fillna(0.0)
-        cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].ffill().fillna(0.0)
+        cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].ffill()
 
         off_mask = cal["Is_Off_Day"]
-        cal.loc[off_mask, f"{m}_Acute"] *= 0.95
+        cal.loc[off_mask, f"{m}_Acute"] *= 0.96
         cal.loc[off_mask, f"{m}_ACWR"] = np.where(
             cal.loc[off_mask, f"{m}_Chronic"] > 0,
             cal.loc[off_mask, f"{m}_Acute"] / cal.loc[off_mask, f"{m}_Chronic"],
-            0.0,
+            np.nan,
         )
 
-    # 3. Composite Volume & Intensity ACWR (excluding Max Speed from Intensity average)
+    # Composite Volume & Intensity ACWR ignoring NaN/missing metrics
     vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics if f"{m}_ACWR" in cal.columns]
     int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics if f"{m}_ACWR" in cal.columns]
 
-    cal["Volume_ACWR"] = cal[vol_acwr_cols].mean(axis=1) if vol_acwr_cols else 0.0
-    cal["Intensity_ACWR"] = cal[int_acwr_cols].mean(axis=1) if int_acwr_cols else 0.0
+    cal["Volume_ACWR"] = cal[vol_acwr_cols].mean(axis=1, skipna=True).fillna(0.0) if vol_acwr_cols else 0.0
+    cal["Intensity_ACWR"] = cal[int_acwr_cols].mean(axis=1, skipna=True).fillna(0.0) if int_acwr_cols else 0.0
     cal["Combined_ACWR"] = (cal["Volume_ACWR"] + cal["Intensity_ACWR"]) / 2.0
+
+    # Fill remaining NaNs in individual metric ACWRs with 0.0 for clean table rendering
+    for m in all_metrics:
+        cal[f"{m}_ACWR"] = cal[f"{m}_ACWR"].fillna(0.0)
 
     return cal
 
@@ -2833,7 +2833,7 @@ def render_dashboard_content(season_label, season_key):
                             continue
 
                     ath_cal = compute_bball_ewma_calendar(
-                        vol_raw, int_raw, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
+                        vol_data, int_data, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
                     )
                     if ath_cal.empty:
                         continue
@@ -3004,7 +3004,7 @@ def render_dashboard_content(season_label, season_key):
 
                 snap_dt_obj = pd.to_datetime(sel_ind_snap_date).normalize()
                 ath_cal = compute_bball_ewma_calendar(
-                    vol_raw, int_raw, sel_ind_ath, vol_acwr_metrics, int_acwr_metrics, end_date=snap_dt_obj
+                    vol_data, int_data, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
                 )
 
                 if ath_cal.empty or ath_cal[ath_cal["Date"] == snap_dt_obj].empty:
