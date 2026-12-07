@@ -2833,7 +2833,7 @@ def render_dashboard_content(season_label, season_key):
                             continue
 
                     ath_cal = compute_bball_ewma_calendar(
-                        vol_data, int_data, sel_ind_ath, vol_acwr_metrics, int_acwr_metrics, end_date=snap_dt_obj
+                        vol_data, int_data, ath, vol_acwr_metrics, int_acwr_metrics, end_date=eval_date_obj
                     )
                     if ath_cal.empty:
                         continue
