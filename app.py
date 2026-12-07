@@ -3156,24 +3156,42 @@ def render_dashboard_content(season_label, season_key):
                     st.plotly_chart(fig_acwr, use_container_width=True, key=f"ind_acwr_fig_{season_key}")
 
                     # Split Breakdown Tables: Volume Metrics & Intensity Metrics
+                    # Split Breakdown Tables: Volume Metrics & Intensity Metrics (With ACWR Color Badges)
                     def build_ind_acwr_table(metrics_list):
-                        rows = []
+                        rows_html = []
                         for m in metrics_list:
+                            day_val = target_row.get(m, 0.0)
                             a_val = target_row[f"{m}_Acute"]
                             c_val = target_row[f"{m}_Chronic"]
                             r_val = target_row[f"{m}_ACWR"]
-                            _, _, stat_lbl = get_acwr_badge(r_val)
-                            rows.append(
-                                {
-                                    "Metric": metric_display_names.get(m, m),
-                                    "Day Total": f"{target_row.get(m, 0.0):.1f}",
-                                    "Acute (7d EWMA)": f"{a_val:.1f}",
-                                    "Chronic (28d EWMA)": f"{c_val:.1f}",
-                                    "ACWR Ratio": f"{r_val:.2f}",
-                                    "Workload Zone": stat_lbl,
-                                }
+                            b_col, b_bg, stat_lbl = get_acwr_badge(r_val)
+
+                            rows_html.append(
+                                f"<tr>"
+                                f"<td style='font-weight:700; text-align:left !important; padding-left:14px; color:#0F172A;'>{metric_display_names.get(m, m)}</td>"
+                                f"<td>{day_val:.1f}</td>"
+                                f"<td>{a_val:.1f}</td>"
+                                f"<td>{c_val:.1f}</td>"
+                                f"<td style='color:{b_col}; font-weight:800;'>{r_val:.2f}</td>"
+                                f"<td><span style='background-color:{b_bg}; color:{b_col}; font-weight:700; padding:2px 8px; border-radius:4px; font-size:0.75rem; white-space:nowrap;'>{stat_lbl}</span></td>"
+                                f"</tr>"
                             )
-                        return render_vball_table(pd.DataFrame(rows))
+
+                        return textwrap.dedent(f"""
+                        <table class="vball-table" style="width:100%; border-collapse:collapse;">
+                            <thead>
+                                <tr>
+                                    <th style="text-align:left !important; padding-left:14px;">Metric</th>
+                                    <th>Day Total</th>
+                                    <th>Acute (7d)</th>
+                                    <th>Chronic (28d)</th>
+                                    <th>ACWR Ratio</th>
+                                    <th>Workload Zone</th>
+                                </tr>
+                            </thead>
+                            <tbody>{"".join(rows_html)}</tbody>
+                        </table>
+                        """)
 
                     col_v_acwr, col_i_acwr = st.columns(2)
                     with col_v_acwr:
