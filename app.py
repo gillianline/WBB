@@ -1174,15 +1174,15 @@ def get_acwr_badge(ratio):
 def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, end_date=None):
     """
     Calculates 7d (Acute) and 28d (Chronic) EWMA and ACWR ratios across continuous
-    calendar days (including off days). Excludes non-cumulative peak rate metrics
-    (like Max Speed) from ratio dilution and uses adjust=True for realistic ramp-up.
+    calendar days (including off days). Computes columns for all metrics so UI tables
+    never hit a KeyError, while excluding non-cumulative Max Speed from the composite
+    Intensity_ACWR average.
     """
-    # Exclude non-cumulative peak speed from EWMA accumulation ratios
+    all_metrics = list(dict.fromkeys(vol_metrics + int_metrics))
     cumulative_int_metrics = [
         m for m in int_metrics
         if "speed (max" not in m.lower()
     ]
-    all_metrics = list(dict.fromkeys(vol_metrics + cumulative_int_metrics))
 
     v_ath = (
         v_df[v_df["Player"].astype(str).str.strip().str.lower() == str(ath_name).strip().lower()].copy()
@@ -1215,10 +1215,15 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
 
     v_daily = v_ath.groupby("Date").sum(numeric_only=True) if not v_ath.empty else pd.DataFrame()
     if not i_ath.empty:
-        i_agg = {
-            c: ("mean" if "physio intensity" in str(c).lower() else "sum")
-            for c in i_ath.select_dtypes(include=[np.number]).columns
-        }
+        i_agg = {}
+        for c in i_ath.select_dtypes(include=[np.number]).columns:
+            c_low = str(c).lower()
+            if "speed (max" in c_low:
+                i_agg[c] = "max"
+            elif "physio intensity" in c_low:
+                i_agg[c] = "mean"
+            else:
+                i_agg[c] = "sum"
         i_daily = i_ath.groupby("Date").agg(i_agg)
     else:
         i_daily = pd.DataFrame()
@@ -1246,10 +1251,10 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     active_dates = set(daily_combined.index)
     cal["Is_Off_Day"] = ~cal["Date"].isin(active_dates)
 
+    # Compute EWMA columns for every metric in vol_metrics + int_metrics
     for m in all_metrics:
         if m not in cal.columns:
             cal[m] = 0.0
-        # adjust=True prevents Day-1 from anchoring Chronic at 100% of initial load
         cal[f"{m}_Acute"] = cal[m].ewm(span=7, adjust=True).mean()
         cal[f"{m}_Chronic"] = cal[m].ewm(span=28, adjust=True).mean()
         cal[f"{m}_ACWR"] = np.where(
@@ -1258,6 +1263,7 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
             0.0,
         )
 
+    # Composite averages use cumulative metrics only (excluding Max Speed dilution)
     vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics if f"{m}_ACWR" in cal.columns]
     int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics if f"{m}_ACWR" in cal.columns]
 
