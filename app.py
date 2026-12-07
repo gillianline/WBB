@@ -1173,12 +1173,16 @@ def get_acwr_badge(ratio):
 
 def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, end_date=None):
     """
-    Merges volume and intensity tracking frames for an athlete,
-    reindexes continuous calendar days (including off days through end_date),
-    and calculates 7d (Acute), 28d (Chronic), and ACWR ratios split into
-    Volume ACWR, Intensity ACWR, and Combined ACWR.
+    Calculates 7d (Acute) and 28d (Chronic) EWMA and ACWR ratios across continuous
+    calendar days (including off days). Excludes non-cumulative peak rate metrics
+    (like Max Speed) from ratio dilution and uses adjust=True for realistic ramp-up.
     """
-    all_metrics = list(dict.fromkeys(vol_metrics + int_metrics))
+    # Exclude non-cumulative peak speed from EWMA accumulation ratios
+    cumulative_int_metrics = [
+        m for m in int_metrics
+        if "speed (max" not in m.lower()
+    ]
+    all_metrics = list(dict.fromkeys(vol_metrics + cumulative_int_metrics))
 
     v_ath = (
         v_df[v_df["Player"].astype(str).str.strip().str.lower() == str(ath_name).strip().lower()].copy()
@@ -1199,7 +1203,6 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
             df_sub["Date"] = pd.to_datetime(df_sub["Date"], errors="coerce").dt.normalize()
             df_sub.dropna(subset=["Date"], inplace=True)
 
-    # Clean numeric types across volume and intensity metrics
     for m in all_metrics:
         if not v_ath.empty and m in v_ath.columns:
             v_ath[m] = pd.to_numeric(
@@ -1210,18 +1213,16 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
                 i_ath[m].astype(str).str.replace(r"[^0-9.]", "", regex=True), errors="coerce"
             ).fillna(0.0)
 
-    # Aggregate by day (sum volume; max for peak speed/intensity, sum for counts/distances)
     v_daily = v_ath.groupby("Date").sum(numeric_only=True) if not v_ath.empty else pd.DataFrame()
     if not i_ath.empty:
-        i_agg = {}
-        for c in i_ath.select_dtypes(include=[np.number]).columns:
-            c_low = str(c).lower()
-            i_agg[c] = "max" if ("speed (max" in c_low or "physio intensity" in c_low) else "sum"
+        i_agg = {
+            c: ("mean" if "physio intensity" in str(c).lower() else "sum")
+            for c in i_ath.select_dtypes(include=[np.number]).columns
+        }
         i_daily = i_ath.groupby("Date").agg(i_agg)
     else:
         i_daily = pd.DataFrame()
 
-    # Avoid duplicate column collisions if a metric exists in both frames
     overlap_cols = [c for c in i_daily.columns if c in v_daily.columns]
     if overlap_cols:
         i_daily = i_daily.drop(columns=overlap_cols)
@@ -1231,7 +1232,6 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     if daily_combined.empty:
         return pd.DataFrame()
 
-    # Reindex continuous daily calendar including all off days up to end_date
     min_date = daily_combined.index.min()
     max_date = daily_combined.index.max()
     if end_date is not None and pd.notna(pd.to_datetime(end_date, errors="coerce")):
@@ -1243,25 +1243,23 @@ def compute_bball_ewma_calendar(v_df, i_df, ath_name, vol_metrics, int_metrics, 
     cal = daily_combined.reindex(full_idx).fillna(0.0).reset_index()
     cal.rename(columns={"index": "Date"}, inplace=True)
 
-    # Track whether each calendar day was an active session or an off day
     active_dates = set(daily_combined.index)
     cal["Is_Off_Day"] = ~cal["Date"].isin(active_dates)
 
-    # Compute 7d Acute, 28d Chronic, and ACWR Ratio per metric (off days = 0.0 load decay)
     for m in all_metrics:
         if m not in cal.columns:
             cal[m] = 0.0
-        cal[f"{m}_Acute"] = cal[m].ewm(span=7, adjust=False).mean()
-        cal[f"{m}_Chronic"] = cal[m].ewm(span=28, adjust=False).mean()
+        # adjust=True prevents Day-1 from anchoring Chronic at 100% of initial load
+        cal[f"{m}_Acute"] = cal[m].ewm(span=7, adjust=True).mean()
+        cal[f"{m}_Chronic"] = cal[m].ewm(span=28, adjust=True).mean()
         cal[f"{m}_ACWR"] = np.where(
             cal[f"{m}_Chronic"] > 0,
             cal[f"{m}_Acute"] / cal[f"{m}_Chronic"],
             0.0,
         )
 
-    # Compute composite Volume ACWR, Intensity ACWR, and Combined ACWR
     vol_acwr_cols = [f"{m}_ACWR" for m in vol_metrics if f"{m}_ACWR" in cal.columns]
-    int_acwr_cols = [f"{m}_ACWR" for m in int_metrics if f"{m}_ACWR" in cal.columns]
+    int_acwr_cols = [f"{m}_ACWR" for m in cumulative_int_metrics if f"{m}_ACWR" in cal.columns]
 
     cal["Volume_ACWR"] = cal[vol_acwr_cols].mean(axis=1) if vol_acwr_cols else 0.0
     cal["Intensity_ACWR"] = cal[int_acwr_cols].mean(axis=1) if int_acwr_cols else 0.0
