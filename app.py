@@ -6034,18 +6034,7 @@ def render_team_wellness_content():
                     return f"{int(round(val))}%" if val is not None else "-"
 
                 def get_pct_color(val):
-                    if r_val >= 90:
-                        status_text, badge_bg, badge_fg = "Optimal Readiness", "#DCFCE7", "#15803D"
-                    elif r_val >= 80:
-                        status_text, badge_bg, badge_fg = "Good Readiness", "#ECFCCB", "#16A34A"
-                    elif r_val >= 70:
-                        status_text, badge_bg, badge_fg = "Moderate Fatigue", "#FEF9C3", "#A16207"
-                    elif r_val >= 60:
-                        status_text, badge_bg, badge_fg = "Elevated Fatigue", "#FFEDD5", "#C2410C"
-                    elif r_val >= 50:
-                        status_text, badge_bg, badge_fg = "High Fatigue", "#FEE2E2", "#DC2626"
-                    else:
-                        status_text, badge_bg, badge_fg = "Severe Fatigue", "#FCA5A5", "#7F1D1D"
+                    return get_readiness_color(val)
 
                 team_cmj_rows.append(
                     {
@@ -6117,15 +6106,18 @@ def render_team_wellness_content():
 
                 for _, row in cmj_team_df.iterrows():
                     r_val = row["Readiness %"]
-                    status_text = (
-                        "Optimal Readiness" if r_val >= 90 else ("Moderate Fatigue" if r_val >= 80 else "High Fatigue Risk")
-                    )
-                    badge_bg = (
-                        "#DCFCE7" if r_val >= 90 else ("#FEF3C7" if r_val >= 80 else "#FEE2E2")
-                    )
-                    badge_fg = (
-                        "#15803D" if r_val >= 90 else ("#B45309" if r_val >= 80 else "#B91C1C")
-                    )
+                    if r_val >= 90:
+                        status_text, badge_bg, badge_fg = "Optimal Readiness", "#DCFCE7", "#15803D"
+                    elif r_val >= 80:
+                        status_text, badge_bg, badge_fg = "Good Readiness", "#ECFCCB", "#16A34A"
+                    elif r_val >= 70:
+                        status_text, badge_bg, badge_fg = "Moderate Fatigue", "#FEF9C3", "#A16207"
+                    elif r_val >= 60:
+                        status_text, badge_bg, badge_fg = "Elevated Fatigue", "#FFEDD5", "#C2410C"
+                    elif r_val >= 50:
+                        status_text, badge_bg, badge_fg = "High Fatigue", "#FEE2E2", "#DC2626"
+                    else:
+                        status_text, badge_bg, badge_fg = "Severe Fatigue", "#FCA5A5", "#7F1D1D"
 
                     complete_table_html += f"""<tr style="border-bottom: 1px solid #E2E8F0;">
                         <td style="padding:6px;"><img src="{row['PhotoURL']}" style="width:38px; height:38px; border-radius:50%; object-fit:cover; border:2px solid #FF8200;"></td>
