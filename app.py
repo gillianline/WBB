@@ -5937,77 +5937,32 @@ def render_team_wellness_content():
         if team_pos_f != "All Positions" and pos_str != team_pos_f:
             continue
 
-       ath_date_match = ath_sub_cmj[
-            ath_sub_cmj["Test Date"].dt.strftime("%Y-%m-%d") == sel_team_cmj_date
-        ]
+        ath_date_match = ath_sub_cmj[ath_sub_cmj["Test Date"].dt.strftime("%Y-%m-%d") == sel_team_cmj_date]
         if ath_date_match.empty:
             continue
 
         target_row = ath_date_match.iloc[-1]
 
-        # 1. Determine the athlete's active season for the selected test date
-        season_col = next(
-            (c for c in ath_sub_cmj.columns if c.lower() in ["season", "phase"]),
-            None,
-        )
-        in_season_start = pd.to_datetime("2026-09-21")
-
-        if season_col and pd.notna(target_row.get(season_col)):
-            target_season = (
-                str(target_row[season_col])
-                .lower()
-                .replace("-", "")
-                .replace(" ", "")
-                .replace("_", "")
-            )
-            season_series = (
-                ath_sub_cmj[season_col]
-                .astype(str)
-                .str.lower()
-                .str.replace("-", "")
-                .str.replace(" ", "")
-                .str.replace("_", "")
-            )
-            ath_season_cmj = ath_sub_cmj[season_series == target_season]
-        elif target_row["Test Date"] >= in_season_start:
-            ath_season_cmj = ath_sub_cmj[ath_sub_cmj["Test Date"] >= in_season_start]
+        all_indices = list(ath_sub_cmj.index)
+        if target_row.name in all_indices:
+            cur_pos = all_indices.index(target_row.name)
+            prev_row = ath_sub_cmj.iloc[max(0, cur_pos - 1)]
         else:
-            ath_season_cmj = ath_sub_cmj
+            prev_row = target_row
 
-        if ath_season_cmj.empty:
-            ath_season_cmj = ath_sub_cmj
-
-        # 2. Build season-best reference dictionary (per metric)
-        season_best_ref = {}
-        for rm in readiness_metrics_ref:
-            c_name = rm["col"]
-            if c_name in ath_season_cmj.columns:
-                vals = (
-                    pd.to_numeric(ath_season_cmj[c_name], errors="coerce")
-                    .abs()
-                    .dropna()
-                )
-                vals = vals[vals > 0]
-                if not vals.empty:
-                    season_best_ref[c_name] = vals.min() if rm["invert"] else vals.max()
-
-        # 3. Calculate Overall Readiness % against Season Best
-        readiness_pct = int(
-            round(compute_excel_readiness_score(target_row, season_best_ref))
-        )
+        # Calculate Overall Readiness %
+        readiness_pct = int(round(compute_excel_readiness_score(target_row, prev_row)))
         z_color = get_readiness_color(readiness_pct)
 
-        # 4. Calculate individual metric percentages against Season Best
+        # Calculate individual metric percentages
         indiv_scores = {}
         for rm in readiness_metrics_ref:
             c_name = rm["col"]
             lbl = rm["label"]
-            if c_name in target_row and c_name in season_best_ref:
+            if c_name in target_row and c_name in prev_row:
                 try:
-                    t_val = abs(
-                        float(pd.to_numeric(target_row.get(c_name, 0.0), errors="coerce"))
-                    )
-                    s_val = float(season_best_ref[c_name])
+                    t_val = abs(float(pd.to_numeric(target_row.get(c_name, 0.0), errors="coerce")))
+                    s_val = abs(float(pd.to_numeric(prev_row.get(c_name, 0.0), errors="coerce")))
                     if s_val > 0 and t_val > 0:
                         pct_diff = ((t_val - s_val) / s_val) * 100.0
                         score = (100.0 - pct_diff) if rm["invert"] else (100.0 + pct_diff)
