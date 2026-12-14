@@ -5881,250 +5881,424 @@ def render_team_wellness_content():
     elif "Test Date" in cmj_df.columns:
         cmj_df["Test Date"] = pd.to_datetime(cmj_df["Test Date"], errors="coerce")
 
-    team_cmj_dates = (
-        cmj_df["Test Date"]
-        .dropna()
-        .drop_duplicates()
-        .sort_values(ascending=False)
-        .dt.strftime("%Y-%m-%d")
-        .tolist()
+    wellness_tab_overview, wellness_tab_trends = st.tabs(
+        ["Readiness Overview", "CMJ Metric Trends"]
     )
 
-    if not team_cmj_dates:
-        st.info("No valid CMJ testing dates found.")
-        return
-
-    c_sum_d1, c_sum_d2 = st.columns([1.5, 2])
-    with c_sum_d1:
-        sel_team_cmj_date = st.selectbox(
-            "Evaluation Test Date:",
-            team_cmj_dates,
-            index=0,
-            format_func=format_date_clean,
-            key="team_wellness_eval_date",
-        )
-    with c_sum_d2:
-        available_positions = (
-            sorted([p for p in roster_raw["Position"].dropna().unique() if p != "N/A"])
-            if not roster_raw.empty and "Position" in roster_raw.columns
-            else []
-        )
-        team_pos_f = st.selectbox(
-            "Filter by Position:",
-            ["All Positions"] + available_positions,
-            key="team_wellness_pos_filter",
+    # -------------------------------------------------------------------------
+    # SUBTAB 1: EXISTING READINESS OVERVIEW
+    # -------------------------------------------------------------------------
+    with wellness_tab_overview:
+        team_cmj_dates = (
+            cmj_df["Test Date"]
+            .dropna()
+            .drop_duplicates()
+            .sort_values(ascending=False)
+            .dt.strftime("%Y-%m-%d")
+            .tolist()
         )
 
-    team_cmj_rows = []
-
-    for ath_name in sorted(cmj_df["Name"].dropna().unique()):
-        ath_sub_cmj = cmj_df[cmj_df["Name"] == ath_name].sort_values("Test Date")
-        if ath_sub_cmj.empty:
-            continue
-
-        meta_row = (
-            roster_raw[roster_raw["Name"] == ath_name]
-            if not roster_raw.empty
-            else pd.DataFrame()
-        )
-        pos_str = meta_row["Position"].iloc[0] if not meta_row.empty and "Position" in meta_row else "Athlete"
-        photo_url = (
-            meta_row["Picture"].iloc[0]
-            if not meta_row.empty and "Picture" in meta_row and pd.notna(meta_row["Picture"].iloc[0])
-            else "https://via.placeholder.com/60"
-        )
-
-        if team_pos_f != "All Positions" and pos_str != team_pos_f:
-            continue
-
-        ath_date_match = ath_sub_cmj[
-            ath_sub_cmj["Test Date"].dt.strftime("%Y-%m-%d") == sel_team_cmj_date
-        ]
-        if ath_date_match.empty:
-            continue
-
-        target_row = ath_date_match.iloc[-1]
-
-        # 1. Determine the athlete's active season for the selected test date
-        season_col = next(
-            (c for c in ath_sub_cmj.columns if c.lower() in ["season", "phase"]),
-            None,
-        )
-        in_season_start = pd.to_datetime("2026-09-21")
-
-        if season_col and pd.notna(target_row.get(season_col)):
-            target_season = (
-                str(target_row[season_col])
-                .lower()
-                .replace("-", "")
-                .replace(" ", "")
-                .replace("_", "")
-            )
-            season_series = (
-                ath_sub_cmj[season_col]
-                .astype(str)
-                .str.lower()
-                .str.replace("-", "")
-                .str.replace(" ", "")
-                .str.replace("_", "")
-            )
-            ath_season_cmj = ath_sub_cmj[season_series == target_season]
-        elif target_row["Test Date"] >= in_season_start:
-            ath_season_cmj = ath_sub_cmj[ath_sub_cmj["Test Date"] >= in_season_start]
+        if not team_cmj_dates:
+            st.info("No valid CMJ testing dates found.")
         else:
-            ath_season_cmj = ath_sub_cmj
-
-        if ath_season_cmj.empty:
-            ath_season_cmj = ath_sub_cmj
-
-        # 2. Build season-best reference dictionary (per metric)
-        season_best_ref = {}
-        for rm in readiness_metrics_ref:
-            c_name = rm["col"]
-            if c_name in ath_season_cmj.columns:
-                vals = (
-                    pd.to_numeric(ath_season_cmj[c_name], errors="coerce")
-                    .abs()
-                    .dropna()
+            c_sum_d1, c_sum_d2 = st.columns([1.5, 2])
+            with c_sum_d1:
+                sel_team_cmj_date = st.selectbox(
+                    "Evaluation Test Date:",
+                    team_cmj_dates,
+                    index=0,
+                    format_func=format_date_clean,
+                    key="team_wellness_eval_date",
                 )
-                vals = vals[vals > 0]
-                if not vals.empty:
-                    season_best_ref[c_name] = vals.min() if rm["invert"] else vals.max()
+            with c_sum_d2:
+                available_positions = (
+                    sorted([p for p in roster_raw["Position"].dropna().unique() if p != "N/A"])
+                    if not roster_raw.empty and "Position" in roster_raw.columns
+                    else []
+                )
+                team_pos_f = st.selectbox(
+                    "Filter by Position:",
+                    ["All Positions"] + available_positions,
+                    key="team_wellness_pos_filter",
+                )
 
-        # 3. Calculate Overall Readiness % against Season Best
-        readiness_pct = int(
-            round(compute_excel_readiness_score(target_row, season_best_ref))
-        )
-        z_color = get_readiness_color(readiness_pct)
+            team_cmj_rows = []
 
-        # 4. Calculate individual metric percentages against Season Best
-        indiv_scores = {}
-        for rm in readiness_metrics_ref:
-            c_name = rm["col"]
-            lbl = rm["label"]
-            if c_name in target_row and c_name in season_best_ref:
-                try:
-                    t_val = abs(
-                        float(pd.to_numeric(target_row.get(c_name, 0.0), errors="coerce"))
+            for ath_name in sorted(cmj_df["Name"].dropna().unique()):
+                ath_sub_cmj = cmj_df[cmj_df["Name"] == ath_name].sort_values("Test Date")
+                if ath_sub_cmj.empty:
+                    continue
+
+                meta_row = (
+                    roster_raw[roster_raw["Name"] == ath_name]
+                    if not roster_raw.empty
+                    else pd.DataFrame()
+                )
+                pos_str = meta_row["Position"].iloc[0] if not meta_row.empty and "Position" in meta_row else "Athlete"
+                photo_url = (
+                    meta_row["Picture"].iloc[0]
+                    if not meta_row.empty and "Picture" in meta_row and pd.notna(meta_row["Picture"].iloc[0])
+                    else "https://via.placeholder.com/60"
+                )
+
+                if team_pos_f != "All Positions" and pos_str != team_pos_f:
+                    continue
+
+                ath_date_match = ath_sub_cmj[
+                    ath_sub_cmj["Test Date"].dt.strftime("%Y-%m-%d") == sel_team_cmj_date
+                ]
+                if ath_date_match.empty:
+                    continue
+
+                target_row = ath_date_match.iloc[-1]
+
+                # 1. Determine the athlete's active season for the selected test date
+                season_col = next(
+                    (c for c in ath_sub_cmj.columns if c.lower() in ["season", "phase"]),
+                    None,
+                )
+                in_season_start = pd.to_datetime("2026-09-21")
+
+                if season_col and pd.notna(target_row.get(season_col)):
+                    target_season = (
+                        str(target_row[season_col])
+                        .lower()
+                        .replace("-", "")
+                        .replace(" ", "")
+                        .replace("_", "")
                     )
-                    s_val = float(season_best_ref[c_name])
-                    if s_val > 0 and t_val > 0:
-                        pct_diff = ((t_val - s_val) / s_val) * 100.0
-                        score = (100.0 - pct_diff) if rm["invert"] else (100.0 + pct_diff)
-                        indiv_scores[lbl] = max(0.0, min(100.0, score))
+                    season_series = (
+                        ath_sub_cmj[season_col]
+                        .astype(str)
+                        .str.lower()
+                        .str.replace("-", "")
+                        .str.replace(" ", "")
+                        .str.replace("_", "")
+                    )
+                    ath_season_cmj = ath_sub_cmj[season_series == target_season]
+                elif target_row["Test Date"] >= in_season_start:
+                    ath_season_cmj = ath_sub_cmj[ath_sub_cmj["Test Date"] >= in_season_start]
+                else:
+                    ath_season_cmj = ath_sub_cmj
+
+                if ath_season_cmj.empty:
+                    ath_season_cmj = ath_sub_cmj
+
+                # 2. Build season-best reference dictionary (per metric)
+                season_best_ref = {}
+                for rm in readiness_metrics_ref:
+                    c_name = rm["col"]
+                    if c_name in ath_season_cmj.columns:
+                        vals = (
+                            pd.to_numeric(ath_season_cmj[c_name], errors="coerce")
+                            .abs()
+                            .dropna()
+                        )
+                        vals = vals[vals > 0]
+                        if not vals.empty:
+                            season_best_ref[c_name] = vals.min() if rm["invert"] else vals.max()
+
+                # 3. Calculate Overall Readiness % against Season Best
+                readiness_pct = int(
+                    round(compute_excel_readiness_score(target_row, season_best_ref))
+                )
+                z_color = get_readiness_color(readiness_pct)
+
+                # 4. Calculate individual metric percentages against Season Best
+                indiv_scores = {}
+                for rm in readiness_metrics_ref:
+                    c_name = rm["col"]
+                    lbl = rm["label"]
+                    if c_name in target_row and c_name in season_best_ref:
+                        try:
+                            t_val = abs(
+                                float(pd.to_numeric(target_row.get(c_name, 0.0), errors="coerce"))
+                            )
+                            s_val = float(season_best_ref[c_name])
+                            if s_val > 0 and t_val > 0:
+                                pct_diff = ((t_val - s_val) / s_val) * 100.0
+                                score = (100.0 - pct_diff) if rm["invert"] else (100.0 + pct_diff)
+                                indiv_scores[lbl] = max(0.0, min(100.0, score))
+                            else:
+                                indiv_scores[lbl] = None
+                        except Exception:
+                            indiv_scores[lbl] = None
                     else:
                         indiv_scores[lbl] = None
-                except Exception:
-                    indiv_scores[lbl] = None
+
+                def format_pct(val):
+                    return f"{int(round(val))}%" if val is not None else "-"
+
+                def get_pct_color(val):
+                    if val is None:
+                        return "#1D1D1F"
+                    if val >= 90:
+                        return "#15803D"
+                    if val >= 80:
+                        return "#D97706"
+                    return "#B91C1C"
+
+                team_cmj_rows.append(
+                    {
+                        "Athlete": ath_name,
+                        "PhotoURL": photo_url,
+                        "Position": pos_str,
+                        "Readiness %": readiness_pct,
+                        "Status_Color": z_color,
+                        "mRSI": format_pct(indiv_scores.get("mRSI")),
+                        "mRSI_c": get_pct_color(indiv_scores.get("mRSI")),
+                        "ECC_RFD": format_pct(indiv_scores.get("ECC RFD")),
+                        "ECC_RFD_c": get_pct_color(indiv_scores.get("ECC RFD")),
+                        "F0V": format_pct(indiv_scores.get("Force @ 0 Velo")),
+                        "F0V_c": get_pct_color(indiv_scores.get("Force @ 0 Velo")),
+                        "TTO": format_pct(indiv_scores.get("TTO")),
+                        "TTO_c": get_pct_color(indiv_scores.get("TTO")),
+                        "P2P1": format_pct(indiv_scores.get("P2P1")),
+                        "P2P1_c": get_pct_color(indiv_scores.get("P2P1")),
+                    }
+                )
+
+            if team_cmj_rows:
+                cmj_team_df = pd.DataFrame(team_cmj_rows).sort_values("Readiness %", ascending=False)
+                avg_team_readiness = cmj_team_df["Readiness %"].mean()
+                peak_count = sum(1 for r in team_cmj_rows if r["Readiness %"] >= 90)
+                fatigue_count = sum(1 for r in team_cmj_rows if r["Readiness %"] < 80)
+
+                kpi_html = textwrap.dedent(f"""
+                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 10px; margin-bottom: 20px;">
+                    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #FF8200; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Athletes Evaluated</div>
+                        <div style="font-size: 1.8rem; font-weight: 800; color: #0F172A; margin-top: 4px;">{len(team_cmj_rows)}</div>
+                        <div style="font-size: 0.68rem; color: #94A3B8;">Tested on {format_date_clean(sel_team_cmj_date)}</div>
+                    </div>
+                    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #38BDF8; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Team Mean Wellness</div>
+                        <div style="font-size: 1.8rem; font-weight: 800; color: {get_readiness_color(avg_team_readiness)}; margin-top: 4px;">{avg_team_readiness:.1f}%</div>
+                        <div style="font-size: 0.68rem; color: #94A3B8;">Average Readiness</div>
+                    </div>
+                    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #22C55E; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Optimal (≥90%)</div>
+                        <div style="font-size: 1.8rem; font-weight: 800; color: #15803D; margin-top: 4px;">{peak_count}</div>
+                        <div style="font-size: 0.68rem; color: #94A3B8;">Peak Neuromuscular Output</div>
+                    </div>
+                    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #EF4444; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Fatigued (&lt;80%)</div>
+                        <div style="font-size: 1.8rem; font-weight: 800; color: #B91C1C; margin-top: 4px;">{fatigue_count}</div>
+                        <div style="font-size: 0.68rem; color: #94A3B8;">Requires Recovery Attention</div>
+                    </div>
+                </div>
+                """)
+                st.markdown(kpi_html, unsafe_allow_html=True)
+
+                complete_table_html = """<table class="vball-table" style="width:100%; border:1px solid #E2E8F0; background:white; margin-top:10px; text-align:center; font-size:12px;">
+                <thead>
+                    <tr style="background:#FF8200; color:white;">
+                        <th style="width:50px; padding:8px;">Photo</th>
+                        <th style="text-align:left !important; padding-left:15px;">Name</th>
+                        <th>Position</th>
+                        <th style="background:#82C6E2; color:#0F172A;">Wellness Score</th>
+                        <th>Readiness Status</th>
+                        <th>mRSI</th>
+                        <th>Ecc Braking RFD</th>
+                        <th>Force @ 0 Velo</th>
+                        <th>TTO</th>
+                        <th>P2:P1 Ratio</th>
+                    </tr>
+                </thead><tbody>"""
+
+                for _, row in cmj_team_df.iterrows():
+                    r_val = row["Readiness %"]
+                    status_text = (
+                        "Optimal Readiness" if r_val >= 90 else ("Moderate Fatigue" if r_val >= 80 else "High Fatigue Risk")
+                    )
+                    badge_bg = (
+                        "#DCFCE7" if r_val >= 90 else ("#FEF3C7" if r_val >= 80 else "#FEE2E2")
+                    )
+                    badge_fg = (
+                        "#15803D" if r_val >= 90 else ("#B45309" if r_val >= 80 else "#B91C1C")
+                    )
+
+                    complete_table_html += f"""<tr style="border-bottom: 1px solid #E2E8F0;">
+                        <td style="padding:6px;"><img src="{row['PhotoURL']}" style="width:38px; height:38px; border-radius:50%; object-fit:cover; border:2px solid #FF8200;"></td>
+                        <td style="text-align:left !important; font-weight:800; padding-left:15px; font-size:13px;">{row['Athlete']}</td>
+                        <td style="font-weight:600; color:#64748B;">{row['Position']}</td>
+                        <td style="font-weight:900; font-size:15px; color:{row['Status_Color']}; background:#F8FAFC;">{r_val}%</td>
+                        <td><span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem; white-space:nowrap;">{status_text}</span></td>
+                        <td style="font-weight:800; color:{row['mRSI_c']};">{row['mRSI']}</td>
+                        <td style="font-weight:800; color:{row['ECC_RFD_c']};">{row['ECC_RFD']}</td>
+                        <td style="font-weight:800; color:{row['F0V_c']};">{row['F0V']}</td>
+                        <td style="font-weight:800; color:{row['TTO_c']};">{row['TTO']}</td>
+                        <td style="font-weight:800; color:{row['P2P1_c']};">{row['P2P1']}</td>
+                    </tr>"""
+
+                complete_table_html += "</tbody></table>"
+                st.markdown(complete_table_html, unsafe_allow_html=True)
             else:
-                indiv_scores[lbl] = None
+                st.info(f"No Countermovement Jump testing records logged on {format_date_clean(sel_team_cmj_date)}.")
 
-        def format_pct(val):
-            return f"{int(round(val))}%" if val is not None else "-"
-            
-        def get_pct_color(val):
-            if val is None: return "#1D1D1F"
-            if val >= 90: return "#15803D"
-            if val >= 80: return "#D97706"
-            return "#B91C1C"
-
-        team_cmj_rows.append(
-            {
-                "Athlete": ath_name,
-                "PhotoURL": photo_url,
-                "Position": pos_str,
-                "Readiness %": readiness_pct,
-                "Status_Color": z_color,
-                "mRSI": format_pct(indiv_scores.get("mRSI")),
-                "mRSI_c": get_pct_color(indiv_scores.get("mRSI")),
-                "ECC_RFD": format_pct(indiv_scores.get("ECC RFD")),
-                "ECC_RFD_c": get_pct_color(indiv_scores.get("ECC RFD")),
-                "F0V": format_pct(indiv_scores.get("Force @ 0 Velo")),
-                "F0V_c": get_pct_color(indiv_scores.get("Force @ 0 Velo")),
-                "TTO": format_pct(indiv_scores.get("TTO")),
-                "TTO_c": get_pct_color(indiv_scores.get("TTO")),
-                "P2P1": format_pct(indiv_scores.get("P2P1")),
-                "P2P1_c": get_pct_color(indiv_scores.get("P2P1")),
-            }
+    # -------------------------------------------------------------------------
+    # SUBTAB 2: WELLNESS CMJ METRIC TRENDS (STRICTLY WELLNESS METRICS)
+    # -------------------------------------------------------------------------
+    with wellness_tab_trends:
+        st.markdown(
+            '<div style="font-weight:700; color:#0F172A; font-size:1rem; margin-bottom:8px;">'
+            'Individual Wellness Metric Trends</div>',
+            unsafe_allow_html=True,
         )
 
-    if team_cmj_rows:
-        cmj_team_df = pd.DataFrame(team_cmj_rows).sort_values("Readiness %", ascending=False)
-        avg_team_readiness = cmj_team_df["Readiness %"].mean()
-        peak_count = sum(1 for r in team_cmj_rows if r["Readiness %"] >= 90)
-        fatigue_count = sum(1 for r in team_cmj_rows if r["Readiness %"] < 80)
+        # Restrict selectable metrics strictly to readiness_metrics_ref
+        wellness_metric_map = {rm["label"]: rm["col"] for rm in readiness_metrics_ref}
+        wellness_metric_options = list(wellness_metric_map.keys())
+        wellness_colors = {
+            "mRSI": "#FF8200",
+            "ECC RFD": "#38BDF8",
+            "Force @ 0 Velo": "#22C55E",
+            "TTO": "#8B5CF6",
+            "P2P1": "#E11D48",
+        }
 
-        kpi_html = textwrap.dedent(f"""
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 10px; margin-bottom: 20px;">
-            <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #FF8200; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Athletes Evaluated</div>
-                <div style="font-size: 1.8rem; font-weight: 800; color: #0F172A; margin-top: 4px;">{len(team_cmj_rows)}</div>
-                <div style="font-size: 0.68rem; color: #94A3B8;">Tested on {format_date_clean(sel_team_cmj_date)}</div>
-            </div>
-            <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #38BDF8; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Team Mean Wellness</div>
-                <div style="font-size: 1.8rem; font-weight: 800; color: {get_readiness_color(avg_team_readiness)}; margin-top: 4px;">{avg_team_readiness:.1f}%</div>
-                <div style="font-size: 0.68rem; color: #94A3B8;">Average Readiness</div>
-            </div>
-            <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #22C55E; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Optimal (≥90%)</div>
-                <div style="font-size: 1.8rem; font-weight: 800; color: #15803D; margin-top: 4px;">{peak_count}</div>
-                <div style="font-size: 0.68rem; color: #94A3B8;">Peak Neuromuscular Output</div>
-            </div>
-            <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #EF4444; border-radius: 10px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Fatigued (&lt;80%)</div>
-                <div style="font-size: 1.8rem; font-weight: 800; color: #B91C1C; margin-top: 4px;">{fatigue_count}</div>
-                <div style="font-size: 0.68rem; color: #94A3B8;">Requires Recovery Attention</div>
-            </div>
-        </div>
-        """)
-        st.markdown(kpi_html, unsafe_allow_html=True)
-
-        complete_table_html = """<table class="vball-table" style="width:100%; border:1px solid #E2E8F0; background:white; margin-top:10px; text-align:center; font-size:12px;">
-        <thead>
-            <tr style="background:#FF8200; color:white;">
-                <th style="width:50px; padding:8px;">Photo</th>
-                <th style="text-align:left !important; padding-left:15px;">Name</th>
-                <th>Position</th>
-                <th style="background:#82C6E2; color:#0F172A;">Wellness Score</th>
-                <th>Readiness Status</th>
-                <th>mRSI</th>
-                <th>Ecc Braking RFD</th>
-                <th>Force @ 0 Velo</th>
-                <th>TTO</th>
-                <th>P2:P1 Ratio</th>
-            </tr>
-        </thead><tbody>"""
-
-        for _, row in cmj_team_df.iterrows():
-            r_val = row["Readiness %"]
-            status_text = (
-                "Optimal Readiness" if r_val >= 90 else ("Moderate Fatigue" if r_val >= 80 else "High Fatigue Risk")
+        c_t1, c_t2, c_t3 = st.columns([1.4, 2.2, 1.4])
+        with c_t1:
+            ath_options = sorted(cmj_df["Name"].dropna().unique().tolist())
+            sel_trend_ath = st.selectbox(
+                "Select Athlete:",
+                options=ath_options,
+                key="wellness_trend_ath_sel",
             )
-            badge_bg = (
-                "#DCFCE7" if r_val >= 90 else ("#FEF3C7" if r_val >= 80 else "#FEE2E2")
+        with c_t2:
+            sel_trend_metrics = st.multiselect(
+                "Select Wellness Metrics to Display:",
+                options=wellness_metric_options,
+                default=["mRSI", "ECC RFD"],
+                key="wellness_trend_metrics_sel",
             )
-            badge_fg = (
-                "#15803D" if r_val >= 90 else ("#B45309" if r_val >= 80 else "#B91C1C")
+        with c_t3:
+            display_mode = st.radio(
+                "Y-Axis Mode:",
+                options=["Raw Values", "% of Best"],
+                horizontal=True,
+                key="wellness_trend_scale_mode",
             )
 
-            complete_table_html += f"""<tr style="border-bottom: 1px solid #E2E8F0;">
-                <td style="padding:6px;"><img src="{row['PhotoURL']}" style="width:38px; height:38px; border-radius:50%; object-fit:cover; border:2px solid #FF8200;"></td>
-                <td style="text-align:left !important; font-weight:800; padding-left:15px; font-size:13px;">{row['Athlete']}</td>
-                <td style="font-weight:600; color:#64748B;">{row['Position']}</td>
-                <td style="font-weight:900; font-size:15px; color:{row['Status_Color']}; background:#F8FAFC;">{r_val}%</td>
-                <td><span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 10px; border-radius:12px; font-weight:700; font-size:0.75rem; white-space:nowrap;">{status_text}</span></td>
-                <td style="font-weight:800; color:{row['mRSI_c']};">{row['mRSI']}</td>
-                <td style="font-weight:800; color:{row['ECC_RFD_c']};">{row['ECC_RFD']}</td>
-                <td style="font-weight:800; color:{row['F0V_c']};">{row['F0V']}</td>
-                <td style="font-weight:800; color:{row['TTO_c']};">{row['TTO']}</td>
-                <td style="font-weight:800; color:{row['P2P1_c']};">{row['P2P1']}</td>
-            </tr>"""
+        p_trend = cmj_df[cmj_df["Name"] == sel_trend_ath].sort_values("Test Date").copy()
 
-        complete_table_html += "</tbody></table>"
-        st.markdown(complete_table_html, unsafe_allow_html=True)
-    else:
-        st.info(f"No Countermovement Jump testing records logged on {format_date_clean(sel_team_cmj_date)}.")
+        if p_trend.empty:
+            st.info(f"No CMJ data available for {sel_trend_ath}.")
+        elif not sel_trend_metrics:
+            st.info("Select at least one wellness metric above to display the graph.")
+        else:
+            use_secondary_y = display_mode == "Raw Values" and len(sel_trend_metrics) == 2
+            fig_w_trend = (
+                make_subplots(specs=[[{"secondary_y": True}]])
+                if use_secondary_y
+                else go.Figure()
+            )
+
+            for idx, m_label in enumerate(sel_trend_metrics):
+                col_name = wellness_metric_map[m_label]
+                if col_name not in p_trend.columns:
+                    continue
+
+                series_clean = pd.to_numeric(
+                    p_trend[col_name].astype(str).str.replace(r"[^0-9.]", "", regex=True),
+                    errors="coerce",
+                )
+
+                if display_mode == "% of Best":
+                    is_invert = next(
+                        (rm["invert"] for rm in readiness_metrics_ref if rm["label"] == m_label),
+                        False,
+                    )
+                    valid_pos = series_clean[series_clean > 0].dropna()
+                    if valid_pos.empty:
+                        continue
+                    best_val = valid_pos.min() if is_invert else valid_pos.max()
+                    pct_diff = ((series_clean - best_val) / best_val) * 100.0
+                    y_vals = (100.0 - pct_diff) if is_invert else (100.0 + pct_diff)
+                    y_vals = y_vals.clip(lower=0.0, upper=100.0)
+                    hover_fmt = f"<b>{m_label}</b><br>% of Best: %{{y:.1f}}%<extra></extra>"
+                else:
+                    y_vals = series_clean
+                    hover_fmt = f"<b>{m_label}</b><br>Value: %{{y:.2f}}<extra></extra>"
+
+                trace = go.Scatter(
+                    x=p_trend["Test Date"],
+                    y=y_vals,
+                    name=m_label,
+                    mode="lines+markers",
+                    connectgaps=True,
+                    line=dict(
+                        color=wellness_colors.get(m_label, "#0F172A"),
+                        width=3,
+                        dash="dot" if (use_secondary_y and idx == 1) else "solid",
+                    ),
+                    marker=dict(size=8, color=wellness_colors.get(m_label, "#0F172A")),
+                    hovertemplate=hover_fmt,
+                )
+
+                if use_secondary_y:
+                    fig_w_trend.add_trace(trace, secondary_y=(idx == 1))
+                else:
+                    fig_w_trend.add_trace(trace)
+
+            fig_w_trend.update_layout(
+                height=380,
+                margin=dict(l=40, r=40, t=50, b=40),
+                plot_bgcolor="rgba(0,0,0,0)",
+                paper_bgcolor="rgba(0,0,0,0)",
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.06,
+                    xanchor="left",
+                    x=0.01,
+                    font=dict(size=12, color="#0F172A"),
+                ),
+                xaxis=dict(
+                    title=None,
+                    type="date",
+                    tickformat="%b %d\n%Y",
+                    showgrid=False,
+                    showline=True,
+                    linewidth=1.5,
+                    linecolor="#0F172A",
+                    tickfont=dict(color="#64748B", size=11),
+                ),
+            )
+
+            if use_secondary_y:
+                fig_w_trend.update_yaxes(
+                    title_text=sel_trend_metrics[0],
+                    secondary_y=False,
+                    showgrid=True,
+                    gridcolor="#F1F5F9",
+                    showline=True,
+                    linewidth=1.5,
+                    linecolor="#0F172A",
+                )
+                fig_w_trend.update_yaxes(
+                    title_text=sel_trend_metrics[1],
+                    secondary_y=True,
+                    showgrid=False,
+                    showline=True,
+                    linewidth=1.5,
+                    linecolor="#0F172A",
+                )
+            else:
+                fig_w_trend.update_yaxes(
+                    title_text="% of Best" if display_mode == "% of Best" else "Value",
+                    showgrid=True,
+                    gridcolor="#F1F5F9",
+                    showline=True,
+                    linewidth=1.5,
+                    linecolor="#0F172A",
+                )
+
+            st.plotly_chart(
+                fig_w_trend,
+                use_container_width=True,
+                key=f"wellness_trend_chart_{sel_trend_ath.replace(' ', '_')}",
+            )
         
 # -----------------------------------------------------------------------------        
 # CUMULATIVE LOAD ENGINE (SIDEBAR VIEW)
