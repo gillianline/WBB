@@ -6137,12 +6137,12 @@ def render_team_wellness_content():
                 st.info(f"No Countermovement Jump testing records logged on {format_date_clean(sel_team_cmj_date)}.")
 
     # -------------------------------------------------------------------------
-    # SUBTAB 2: WELLNESS CMJ METRIC TRENDS (STRICTLY WELLNESS METRICS)
+    # SUBTAB 2: WELLNESS CMJ METRIC TRENDS (ALL ATHLETES AT ONCE)
     # -------------------------------------------------------------------------
     with wellness_tab_trends:
         st.markdown(
             '<div style="font-weight:700; color:#0F172A; font-size:1rem; margin-bottom:8px;">'
-            'Individual Wellness Metric Trends</div>',
+            'Team Wellness Metric Trends (All Athletes)</div>',
             unsafe_allow_html=True,
         )
 
@@ -6157,148 +6157,241 @@ def render_team_wellness_content():
             "P2P1": "#E11D48",
         }
 
-        c_t1, c_t2, c_t3 = st.columns([1.4, 2.2, 1.4])
+        c_t1, c_t2, c_t3 = st.columns([2.2, 1.4, 1.4])
         with c_t1:
-            ath_options = sorted(cmj_df["Name"].dropna().unique().tolist())
-            sel_trend_ath = st.selectbox(
-                "Select Athlete:",
-                options=ath_options,
-                key="wellness_trend_ath_sel",
-            )
-        with c_t2:
             sel_trend_metrics = st.multiselect(
                 "Select Wellness Metrics to Display:",
                 options=wellness_metric_options,
                 default=["mRSI", "ECC RFD"],
                 key="wellness_trend_metrics_sel",
             )
-        with c_t3:
+        with c_t2:
             display_mode = st.radio(
                 "Y-Axis Mode:",
                 options=["Raw Values", "% of Best"],
                 horizontal=True,
                 key="wellness_trend_scale_mode",
             )
+        with c_t3:
+            available_positions_t = (
+                sorted([p for p in roster_raw["Position"].dropna().unique() if p != "N/A"])
+                if not roster_raw.empty and "Position" in roster_raw.columns
+                else []
+            )
+            trend_pos_filter = st.selectbox(
+                "Filter by Position:",
+                ["All Positions"] + available_positions_t,
+                key="wellness_trend_pos_filter",
+            )
 
-        p_trend = cmj_df[cmj_df["Name"] == sel_trend_ath].sort_values("Test Date").copy()
-
-        if p_trend.empty:
-            st.info(f"No CMJ data available for {sel_trend_ath}.")
-        elif not sel_trend_metrics:
-            st.info("Select at least one wellness metric above to display the graph.")
+        if not sel_trend_metrics:
+            st.info("Select at least one wellness metric above to display the graphs.")
         else:
-            use_secondary_y = display_mode == "Raw Values" and len(sel_trend_metrics) == 2
-            fig_w_trend = (
-                make_subplots(specs=[[{"secondary_y": True}]])
-                if use_secondary_y
-                else go.Figure()
-            )
+            ath_options = sorted(cmj_df["Name"].dropna().unique().tolist())
 
-            for idx, m_label in enumerate(sel_trend_metrics):
-                col_name = wellness_metric_map[m_label]
-                if col_name not in p_trend.columns:
+            # Apply optional position filter
+            filtered_athletes = []
+            for ath_name in ath_options:
+                meta_row = (
+                    roster_raw[roster_raw["Name"] == ath_name]
+                    if not roster_raw.empty and "Name" in roster_raw.columns
+                    else pd.DataFrame()
+                )
+                pos_str = (
+                    meta_row["Position"].iloc[0]
+                    if not meta_row.empty and "Position" in meta_row.columns
+                    else "Athlete"
+                )
+                if trend_pos_filter != "All Positions" and pos_str != trend_pos_filter:
                     continue
-
-                series_clean = pd.to_numeric(
-                    p_trend[col_name].astype(str).str.replace(r"[^0-9.]", "", regex=True),
-                    errors="coerce",
+                photo_url = (
+                    meta_row["Picture"].iloc[0]
+                    if not meta_row.empty
+                    and "Picture" in meta_row.columns
+                    and pd.notna(meta_row["Picture"].iloc[0])
+                    else "https://via.placeholder.com/50"
                 )
+                filtered_athletes.append((ath_name, pos_str, photo_url))
 
-                if display_mode == "% of Best":
-                    is_invert = next(
-                        (rm["invert"] for rm in readiness_metrics_ref if rm["label"] == m_label),
-                        False,
-                    )
-                    valid_pos = series_clean[series_clean > 0].dropna()
-                    if valid_pos.empty:
-                        continue
-                    best_val = valid_pos.min() if is_invert else valid_pos.max()
-                    pct_diff = ((series_clean - best_val) / best_val) * 100.0
-                    y_vals = (100.0 - pct_diff) if is_invert else (100.0 + pct_diff)
-                    y_vals = y_vals.clip(lower=0.0, upper=100.0)
-                    hover_fmt = f"<b>{m_label}</b><br>% of Best: %{{y:.1f}}%<extra></extra>"
-                else:
-                    y_vals = series_clean
-                    hover_fmt = f"<b>{m_label}</b><br>Value: %{{y:.2f}}<extra></extra>"
-
-                trace = go.Scatter(
-                    x=p_trend["Test Date"],
-                    y=y_vals,
-                    name=m_label,
-                    mode="lines+markers",
-                    connectgaps=True,
-                    line=dict(
-                        color=wellness_colors.get(m_label, "#0F172A"),
-                        width=3,
-                        dash="dot" if (use_secondary_y and idx == 1) else "solid",
-                    ),
-                    marker=dict(size=8, color=wellness_colors.get(m_label, "#0F172A")),
-                    hovertemplate=hover_fmt,
-                )
-
-                if use_secondary_y:
-                    fig_w_trend.add_trace(trace, secondary_y=(idx == 1))
-                else:
-                    fig_w_trend.add_trace(trace)
-
-            fig_w_trend.update_layout(
-                height=380,
-                margin=dict(l=40, r=40, t=50, b=40),
-                plot_bgcolor="rgba(0,0,0,0)",
-                paper_bgcolor="rgba(0,0,0,0)",
-                legend=dict(
-                    orientation="h",
-                    yanchor="bottom",
-                    y=1.06,
-                    xanchor="left",
-                    x=0.01,
-                    font=dict(size=12, color="#0F172A"),
-                ),
-                xaxis=dict(
-                    title=None,
-                    type="date",
-                    tickformat="%b %d\n%Y",
-                    showgrid=False,
-                    showline=True,
-                    linewidth=1.5,
-                    linecolor="#0F172A",
-                    tickfont=dict(color="#64748B", size=11),
-                ),
-            )
-
-            if use_secondary_y:
-                fig_w_trend.update_yaxes(
-                    title_text=sel_trend_metrics[0],
-                    secondary_y=False,
-                    showgrid=True,
-                    gridcolor="#F1F5F9",
-                    showline=True,
-                    linewidth=1.5,
-                    linecolor="#0F172A",
-                )
-                fig_w_trend.update_yaxes(
-                    title_text=sel_trend_metrics[1],
-                    secondary_y=True,
-                    showgrid=False,
-                    showline=True,
-                    linewidth=1.5,
-                    linecolor="#0F172A",
-                )
+            if not filtered_athletes:
+                st.info("No athletes match the selected position filter.")
             else:
-                fig_w_trend.update_yaxes(
-                    title_text="% of Best" if display_mode == "% of Best" else "Value",
-                    showgrid=True,
-                    gridcolor="#F1F5F9",
-                    showline=True,
-                    linewidth=1.5,
-                    linecolor="#0F172A",
-                )
+                use_secondary_y = display_mode == "Raw Values" and len(sel_trend_metrics) == 2
 
-            st.plotly_chart(
-                fig_w_trend,
-                use_container_width=True,
-                key=f"wellness_trend_chart_{sel_trend_ath.replace(' ', '_')}",
-            )
+                # Render 2 athlete graphs per row
+                for i in range(0, len(filtered_athletes), 2):
+                    grid_cols = st.columns(2)
+                    for j in range(2):
+                        if i + j >= len(filtered_athletes):
+                            continue
+
+                        ath_name, pos_str, photo_url = filtered_athletes[i + j]
+                        p_trend = (
+                            cmj_df[cmj_df["Name"] == ath_name]
+                            .sort_values("Test Date")
+                            .copy()
+                        )
+
+                        with grid_cols[j]:
+                            st.markdown(
+                                f"""
+                                <div style="display:flex; align-items:center; gap:10px; background:#FFFFFF; border:1px solid #CBD5E1; border-bottom:none; border-radius:10px 10px 0 0; padding:10px 14px; margin-top:8px;">
+                                    <img src="{photo_url}" style="width:40px; height:40px; border-radius:50%; object-fit:cover; border:2px solid #FF8200;">
+                                    <div>
+                                        <div style="font-weight:800; font-size:0.98rem; color:#0F172A; line-height:1.15;">{ath_name}</div>
+                                        <div style="font-size:0.75rem; color:#64748B;">{pos_str}</div>
+                                    </div>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+
+                            fig_w_trend = (
+                                make_subplots(specs=[[{"secondary_y": True}]])
+                                if use_secondary_y
+                                else go.Figure()
+                            )
+
+                            has_trace = False
+                            for idx, m_label in enumerate(sel_trend_metrics):
+                                col_name = wellness_metric_map[m_label]
+                                if col_name not in p_trend.columns:
+                                    continue
+
+                                series_clean = pd.to_numeric(
+                                    p_trend[col_name]
+                                    .astype(str)
+                                    .str.replace(r"[^0-9.]", "", regex=True),
+                                    errors="coerce",
+                                )
+
+                                if display_mode == "% of Best":
+                                    is_invert = next(
+                                        (
+                                            rm["invert"]
+                                            for rm in readiness_metrics_ref
+                                            if rm["label"] == m_label
+                                        ),
+                                        False,
+                                    )
+                                    valid_pos = series_clean[series_clean > 0].dropna()
+                                    if valid_pos.empty:
+                                        continue
+                                    best_val = (
+                                        valid_pos.min() if is_invert else valid_pos.max()
+                                    )
+                                    pct_diff = ((series_clean - best_val) / best_val) * 100.0
+                                    y_vals = (
+                                        (100.0 - pct_diff)
+                                        if is_invert
+                                        else (100.0 + pct_diff)
+                                    )
+                                    y_vals = y_vals.clip(lower=0.0, upper=100.0)
+                                    hover_fmt = f"<b>{m_label}</b><br>% of Best: %{{y:.1f}}%<extra></extra>"
+                                else:
+                                    if series_clean.dropna().empty:
+                                        continue
+                                    y_vals = series_clean
+                                    hover_fmt = (
+                                        f"<b>{m_label}</b><br>Value: %{{y:.2f}}<extra></extra>"
+                                    )
+
+                                trace = go.Scatter(
+                                    x=p_trend["Test Date"],
+                                    y=y_vals,
+                                    name=m_label,
+                                    mode="lines+markers",
+                                    connectgaps=True,
+                                    line=dict(
+                                        color=wellness_colors.get(m_label, "#0F172A"),
+                                        width=2.5,
+                                        dash="dot" if (use_secondary_y and idx == 1) else "solid",
+                                    ),
+                                    marker=dict(
+                                        size=6,
+                                        color=wellness_colors.get(m_label, "#0F172A"),
+                                    ),
+                                    hovertemplate=hover_fmt,
+                                )
+
+                                if use_secondary_y:
+                                    fig_w_trend.add_trace(trace, secondary_y=(idx == 1))
+                                else:
+                                    fig_w_trend.add_trace(trace)
+                                has_trace = True
+
+                            if not has_trace:
+                                st.info("No data for the selected metrics.")
+                                continue
+
+                            fig_w_trend.update_layout(
+                                height=290,
+                                margin=dict(l=35, r=35, t=42, b=30),
+                                plot_bgcolor="#FFFFFF",
+                                paper_bgcolor="#FFFFFF",
+                                legend=dict(
+                                    orientation="h",
+                                    yanchor="bottom",
+                                    y=1.02,
+                                    xanchor="left",
+                                    x=0,
+                                    font=dict(size=10, color="#0F172A"),
+                                ),
+                                xaxis=dict(
+                                    title=None,
+                                    type="date",
+                                    tickformat="%b %d",
+                                    showgrid=False,
+                                    showline=True,
+                                    linewidth=1.2,
+                                    linecolor="#CBD5E1",
+                                    tickfont=dict(color="#64748B", size=10),
+                                ),
+                            )
+
+                            if use_secondary_y:
+                                fig_w_trend.update_yaxes(
+                                    title_text=sel_trend_metrics[0],
+                                    title_font=dict(size=10),
+                                    secondary_y=False,
+                                    showgrid=True,
+                                    gridcolor="#F1F5F9",
+                                    showline=True,
+                                    linewidth=1.2,
+                                    linecolor="#CBD5E1",
+                                    tickfont=dict(size=10),
+                                )
+                                fig_w_trend.update_yaxes(
+                                    title_text=sel_trend_metrics[1],
+                                    title_font=dict(size=10),
+                                    secondary_y=True,
+                                    showgrid=False,
+                                    showline=True,
+                                    linewidth=1.2,
+                                    linecolor="#CBD5E1",
+                                    tickfont=dict(size=10),
+                                )
+                            else:
+                                fig_w_trend.update_yaxes(
+                                    title_text=(
+                                        "% of Best"
+                                        if display_mode == "% of Best"
+                                        else "Value"
+                                    ),
+                                    title_font=dict(size=10),
+                                    showgrid=True,
+                                    gridcolor="#F1F5F9",
+                                    showline=True,
+                                    linewidth=1.2,
+                                    linecolor="#CBD5E1",
+                                    tickfont=dict(size=10),
+                                )
+
+                            st.plotly_chart(
+                                fig_w_trend,
+                                use_container_width=True,
+                                key=f"wellness_trend_chart_{ath_name.replace(' ', '_')}_{i}_{j}",
+                            )
         
 # -----------------------------------------------------------------------------        
 # CUMULATIVE LOAD ENGINE (SIDEBAR VIEW)
