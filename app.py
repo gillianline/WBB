@@ -6109,7 +6109,7 @@ def render_team_wellness_content():
                     if r_val >= 90:
                         status_text, badge_bg, badge_fg = "Optimal Readiness", "#DCFCE7", "#15803D"
                     elif r_val >= 80:
-                        status_text, badge_bg, badge_fg = "Good Readiness", "#ECFCCB", "#16A34A"
+                        status_text, badge_bg, badge_fg = "Mild Fatigue", "#ECFCCB", "#16A34A"
                     elif r_val >= 70:
                         status_text, badge_bg, badge_fg = "Moderate Fatigue", "#FEF9C3", "#A16207"
                     elif r_val >= 60:
