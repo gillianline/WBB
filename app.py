@@ -5819,16 +5819,20 @@ def render_combined_seasons_content():
 # 9. TEAM WELLNESS ENGINE
 # -----------------------------------------------------------------------------
 def get_readiness_color(pct_score):
-    if pct_score >= 95:
-        return "#15803D"
-    elif pct_score >= 90:
-        return "#65A30D"
+    if pct_score is None or pd.isna(pct_score):
+        return "#64748B"  # Slate gray (no data)
+    if pct_score >= 90:
+        return "#15803D"  # Dark Green (90-100%)
     elif pct_score >= 80:
-        return "#D97706"
+        return "#22C55E"  # Light Green (80-89%)
     elif pct_score >= 70:
-        return "#EA580C"
+        return "#CA8A04"  # Yellow / Gold (70-79%) - readable on white
+    elif pct_score >= 60:
+        return "#EA580C"  # Orange (60-69%)
+    elif pct_score >= 50:
+        return "#EF4444"  # Light Red (50-59%)
     else:
-        return "#B91C1C"
+        return "#991B1B"  # Dark Red (<50%)
 
 
 # --- EXACT COLUMN MAPPINGS FOR WELLNESS ---
@@ -6030,13 +6034,18 @@ def render_team_wellness_content():
                     return f"{int(round(val))}%" if val is not None else "-"
 
                 def get_pct_color(val):
-                    if val is None:
-                        return "#1D1D1F"
-                    if val >= 90:
-                        return "#15803D"
-                    if val >= 80:
-                        return "#D97706"
-                    return "#B91C1C"
+                    if r_val >= 90:
+                        status_text, badge_bg, badge_fg = "Optimal Readiness", "#DCFCE7", "#15803D"
+                    elif r_val >= 80:
+                        status_text, badge_bg, badge_fg = "Good Readiness", "#ECFCCB", "#16A34A"
+                    elif r_val >= 70:
+                        status_text, badge_bg, badge_fg = "Moderate Fatigue", "#FEF9C3", "#A16207"
+                    elif r_val >= 60:
+                        status_text, badge_bg, badge_fg = "Elevated Fatigue", "#FFEDD5", "#C2410C"
+                    elif r_val >= 50:
+                        status_text, badge_bg, badge_fg = "High Fatigue", "#FEE2E2", "#DC2626"
+                    else:
+                        status_text, badge_bg, badge_fg = "Severe Fatigue", "#FCA5A5", "#7F1D1D"
 
                 team_cmj_rows.append(
                     {
