@@ -270,6 +270,9 @@ st.markdown(
 # -----------------------------------------------------------------------------
 # 2. PASSWORD PROTECTION (ROLE-BASED LOGIN)
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# 2. PASSWORD PROTECTION (ROLE-BASED LOGIN)
+# -----------------------------------------------------------------------------
 def check_password():
     if "authenticated" not in st.session_state:
         st.session_state["authenticated"] = False
@@ -280,7 +283,7 @@ def check_password():
             '<div class="console-header">LADY VOLS PERFORMANCE CONSOLE - LOGIN</div>',
             unsafe_allow_html=True,
         )
-        
+
         st.markdown(
             """
             <style>
@@ -304,8 +307,14 @@ def check_password():
 
         pwd = st.text_input("Enter Dashboard Password:", type="password")
         if st.button("Login", key="login_submit_btn", use_container_width=True):
-            admin_pwd = st.secrets.get("dashboard_password", "ladyvols")
-            rec_pwd = st.secrets.get("recovery_password", "ladyvolsrecovery")
+            try:
+                admin_pwd = st.secrets["dashboard_password"]
+                rec_pwd = st.secrets["recovery_password"]
+            except KeyError:
+                st.error(
+                    "Login secrets are not configured. Add `dashboard_password` and `recovery_password` in Streamlit Secrets."
+                )
+                return False
 
             if pwd == admin_pwd:
                 st.session_state["authenticated"] = True
@@ -328,34 +337,42 @@ if not check_password():
 # -----------------------------------------------------------------------------
 # 3. DATA LOADING VIA SECRETS & DYNAMIC LIVE FETCH
 # -----------------------------------------------------------------------------
-@st.cache_data(ttl=300)
+from sqlalchemy import create_engine, text
+
+@st.cache_resource
+def get_engine():
+    return create_engine(
+        st.secrets["connections"]["postgresql"]["url"],
+        pool_pre_ping=True,
+    )
+
+
+@st.cache_data(ttl=5)
 def load_sheet_data():
-    def fetch_csv(secret_key):
-        if "sheets" not in st.secrets or secret_key not in st.secrets["sheets"]:
+    engine = get_engine()
+
+    def fetch_table(table_name):
+        try:
+            df = pd.read_sql(text(f'SELECT * FROM "{table_name}"'), engine)
+            df.columns = [str(c).strip() for c in df.columns]
+            return df
+        except Exception as e:
+            print(f"Table '{table_name}' not loaded: {e}")
             return pd.DataFrame()
-        url = st.secrets["sheets"][secret_key]
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        )
-        with urllib.request.urlopen(req, timeout=10) as response:
-            content = response.read().decode("utf-8")
-            return pd.read_csv(
-                io.StringIO(content), on_bad_lines="skip", engine="python"
-            )
 
     try:
-        vol_df = fetch_csv("volume_url")
-        int_df = fetch_csv("intensity_url")
-        comp_df = fetch_csv("compliance_url")
-        weekly_df = fetch_csv("weekly_url")
-        cmj_df = fetch_csv("cmj_url")
-        roster_df = fetch_csv("roster_url")
+        vol_df = fetch_table("sessions_volume")
+        int_df = fetch_table("sessions_intensity")
+        comp_df = fetch_table("compliance")
+        weekly_df = fetch_table("weekly_data")
+        cmj_df = fetch_table("cmj_tests")
+        roster_df = fetch_table("athletes")
 
-        nordic_df = fetch_csv("nordic_url")
-        belt_squat_df = fetch_csv("belt_squat_url")
-        ankle_df = fetch_csv("ankle_url")
-        knee_df = fetch_csv("knee_url")
-        hip_df = fetch_csv("hip_url")
+        nordic_df = fetch_table("nordic")
+        belt_squat_df = fetch_table("belt_squat")
+        ankle_df = fetch_table("ankle")
+        knee_df = fetch_table("knee")
+        hip_df = fetch_table("hip")
 
         for df in [
             vol_df,
@@ -371,6 +388,7 @@ def load_sheet_data():
         ]:
             if df.empty:
                 continue
+
             date_col = [c for c in df.columns if "date" in c.lower()]
             if date_col:
                 df["Date"] = pd.to_datetime(df[date_col[0]], errors="coerce")
@@ -378,21 +396,32 @@ def load_sheet_data():
 
                 # Detect session name using the Type column
                 type_c = next((c for c in df.columns if "type" in c.lower()), None)
-                p_c = "Player" if "Player" in df.columns else ("Name" if "Name" in df.columns else None)
+                p_c = (
+                    "Player"
+                    if "Player" in df.columns
+                    else ("Name" if "Name" in df.columns else None)
+                )
 
                 if type_c:
-                    # Clean type name (e.g., 'Practice', 'Shootaround')
-                    df["Base_Type"] = df[type_c].fillna("Session").astype(str).str.strip()
-                    df["Base_Type"] = df["Base_Type"].replace({"": "Session", "nan": "Session"})
-                    
+                    df["Base_Type"] = (
+                        df[type_c].fillna("Session").astype(str).str.strip()
+                    )
+                    df["Base_Type"] = df["Base_Type"].replace(
+                        {"": "Session", "nan": "Session"}
+                    )
+
                     if p_c:
-                        # Count duplicate types on the same date for the athlete
-                        type_counts = df.groupby(["Date_Str", p_c, "Base_Type"])["Base_Type"].transform("count")
-                        cum_idx = df.groupby(["Date_Str", p_c, "Base_Type"]).cumcount() + 1
+                        type_counts = df.groupby(
+                            ["Date_Str", p_c, "Base_Type"]
+                        )["Base_Type"].transform("count")
+                        cum_idx = (
+                            df.groupby(["Date_Str", p_c, "Base_Type"]).cumcount()
+                            + 1
+                        )
                         df["Session_Label"] = np.where(
                             type_counts > 1,
                             df["Base_Type"] + " " + cum_idx.astype(str),
-                            df["Base_Type"]
+                            df["Base_Type"],
                         )
                     else:
                         df["Session_Label"] = df["Base_Type"]
@@ -416,9 +445,8 @@ def load_sheet_data():
             hip_df,
         )
     except Exception as e:
-        st.error(f"Error loading data from Google Sheets secrets: {e}")
+        st.error(f"Error loading data from Supabase PostgreSQL: {e}")
         st.stop()
-
 
 (
     vol_raw,
@@ -435,118 +463,96 @@ def load_sheet_data():
 ) = load_sheet_data()
 
 
-def fetch_live_recovery_sheet():
-    macro_url = (
-        st.secrets.get("MACRO_URL")
-        or st.secrets.get("Live Track")
-        or st.secrets.get("sheets", {}).get("live_track_url")
-    )
-
-    if macro_url:
-        try:
-            res = requests.get(
-                f"{macro_url}?sheet=Logs&t={datetime.datetime.now().timestamp()}",
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=8,
-            )
-            if res.status_code == 200:
-                data = res.json()
-                if isinstance(data, list) and len(data) > 0:
-                    df_json = pd.DataFrame(data)
-                    for col in ["Week_Starting", "Athlete", "Station", "Day", "Duration_Minutes"]:
-                        if col in df_json.columns:
-                            df_json[col] = df_json[col].astype(str).str.strip()
-                    return df_json
-        except Exception as e:
-            print(f"Apps Script GET fallback: {e}")
-
-    return pd.DataFrame(
-        columns=[
-            "Week_Starting",
-            "Athlete",
-            "Station",
-            "Day",
-            "Timestamp",
-            "Duration_Minutes",
-        ]
-    )
-
-
 # ==========================================
 # DATA FETCHING & SESSION INITIALIZATION
 # ==========================================
+# --- RECOVERY (PostgreSQL) ---
+def fetch_live_recovery_sheet():
+    engine = get_engine()
+    try:
+        return pd.read_sql(
+            text('SELECT * FROM recovery_logs'),
+            engine,
+        )
+    except Exception as e:
+        print(f"Error loading recovery_logs: {e}")
+        return pd.DataFrame()
+
+
+def send_recovery_update(wk_s, ath_name, stn_label, dy_s, time_val, action_val):
+    engine = get_engine()
+    user_role = st.session_state.get("user_role", "unknown")
+    with engine.begin() as conn:
+        if action_val == "remove":
+            conn.execute(
+                text("""
+                    DELETE FROM recovery_logs
+                    WHERE week_starting = :wk
+                      AND athlete = :ath
+                      AND station = :stn
+                      AND day_label = :dy
+                """),
+                {"wk": str(wk_s).strip(), "ath": str(ath_name).strip(),
+                 "stn": str(stn_label).strip(), "dy": str(dy_s).strip()},
+            )
+        else:
+            conn.execute(
+                text("""
+                    INSERT INTO recovery_logs (week_starting, athlete, station, day_label, timestamp)
+                    VALUES (:wk, :ath, :stn, :dy, :ts)
+                    ON CONFLICT (week_starting, athlete, station, day_label)
+                    DO UPDATE SET timestamp = EXCLUDED.timestamp
+                """),
+                {"wk": str(wk_s).strip(), "ath": str(ath_name).strip(),
+                 "stn": str(stn_label).strip(), "dy": str(dy_s).strip(),
+                 "ts": str(time_val)},
+            )
+        conn.execute(
+            text("""
+                INSERT INTO audit_logs (user_role, action, table_name, details)
+                VALUES (:role, :action, 'recovery_logs', :details)
+            """),
+            {"role": user_role, "action": action_val,
+             "details": f"{ath_name} | {stn_label} | {dy_s} | {wk_s}"},
+        )
+
+
+# --- TRACKING (PostgreSQL) ---
 def fetch_live_tracking_sheet():
-    macro_url = (
-        st.secrets.get("MACRO_URL")
-        or st.secrets.get("Live Track")
-        or st.secrets.get("sheets", {}).get("live_track_url")
-    )
-
-    if macro_url:
-        try:
-            fetch_url = f"{macro_url}?sheet=Tracking_Logs&t={datetime.datetime.now().timestamp()}"
-            res = requests.get(
-                fetch_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5
-            )
-            if res.status_code == 200 and res.text.strip():
-                data = res.json()
-                if isinstance(data, list) and len(data) > 0:
-                    df = pd.DataFrame(data)
-                    df.columns = [str(c).strip() for c in df.columns]
-                    return df
-        except Exception as e:
-            print(f"Error fetching live tracking sheet: {e}")
-
-    return pd.DataFrame()
+    engine = get_engine()
+    try:
+        return pd.read_sql(
+            text('SELECT * FROM tracking_logs'),
+            engine,
+        )
+    except Exception as e:
+        print(f"Error loading tracking_logs: {e}")
+        return pd.DataFrame()
 
 
-if (
-    "tracking_data" not in st.session_state
-    or not st.session_state.get("tracking_data_initialized", False)
-):
-    st.session_state.tracking_data = {}
-    live_track_df = fetch_live_tracking_sheet()
-
-    if not live_track_df.empty:
-        cols_lower = {str(c).lower().strip(): c for c in live_track_df.columns}
-        wk_col = cols_lower.get("week_starting", "Week_Starting")
-        dt_col = cols_lower.get("date", "Date")
-        ath_col = cols_lower.get("athlete", "Athlete")
-        met_col = cols_lower.get("metric", "Metric")
-        cnt_col = cols_lower.get("count", "Count")
-        ts_col = cols_lower.get("timestamp", "Timestamp")
-
-        # Convert count column STRICTLY to numeric integers to prevent "2" + "1" = "21" string concatenation
-        live_track_df[cnt_col] = pd.to_numeric(
-            live_track_df[cnt_col], errors="coerce"
-        ).fillna(0)
-
-        # Sort by timestamp so the most recent logged value comes last
-        if ts_col in live_track_df.columns:
-            live_track_df[ts_col] = pd.to_datetime(
-                live_track_df[ts_col], errors="coerce"
-            )
-            live_track_df = live_track_df.sort_values(
-                by=ts_col, ascending=True
-            )
-
-        # KEEP ONLY THE LATEST ROW per athlete, metric, and date
-        deduped_df = live_track_df.groupby(
-            [wk_col, dt_col, ath_col, met_col], as_index=False
-        ).last()
-
-        for _, row in deduped_df.iterrows():
-            raw_wk = row.get(wk_col, "")
-            raw_dt = row.get(dt_col, "")
-            ath = str(row.get(ath_col, "")).strip()
-            met = str(row.get(met_col, "")).strip()
-            cnt = int(row.get(cnt_col, 0))
-
-            if ath and met:
-                key = make_track_key(raw_wk, raw_dt, ath, met)
-                st.session_state.tracking_data[key] = cnt
-
-    st.session_state.tracking_data_initialized = True
+def modify_counter(wk_clean, dt_clean, p_name, metric, new_val):
+    engine = get_engine()
+    user_role = st.session_state.get("user_role", "unknown")
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO tracking_logs (week_starting, session_date, athlete, metric, count, updated_at)
+                VALUES (:wk, :dt, :ath, :metric, :cnt, NOW())
+                ON CONFLICT (week_starting, session_date, athlete, metric)
+                DO UPDATE SET count = EXCLUDED.count, updated_at = NOW()
+            """),
+            {"wk": str(wk_clean).strip(), "dt": str(dt_clean).strip(),
+             "ath": str(p_name).strip(), "metric": str(metric).strip(),
+             "cnt": int(new_val)},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO audit_logs (user_role, action, table_name, details)
+                VALUES (:role, 'update_count', 'tracking_logs', :details)
+            """),
+            {"role": user_role,
+             "details": f"{p_name} | {metric} = {new_val} | {dt_clean}"},
+        )
     
 # -----------------------------------------------------------------------------
 # 4. HELPER FUNCTIONS
@@ -4326,47 +4332,15 @@ def render_dashboard_content(season_label, season_key):
 
         if not live_rec_df.empty:
             for _, row in live_rec_df.iterrows():
-                wk_val = str(row.get("Week_Starting", "")).strip()
-                ath_val = str(row.get("Athlete", "")).strip()
-                stn_val = str(row.get("Station", "")).strip()
-                dy_val = str(row.get("Day", "")).strip()
-                dur_val = str(row.get("Duration_Minutes", "")).strip()
+                wk_val = str(row.get("week_starting", row.get("Week_Starting", ""))).strip()
+                ath_val = str(row.get("athlete", row.get("Athlete", ""))).strip()
+                stn_val = str(row.get("station", row.get("Station", ""))).strip()
+                dy_val = str(row.get("day_label", row.get("Day", ""))).strip()
+                dur_val = str(row.get("duration_minutes", row.get("Duration_Minutes", ""))).strip()
                 if wk_val and ath_val and stn_val and dy_val:
                     key = f"{wk_val}|{ath_val}|{stn_val}|{dy_val}"
                     if key not in st.session_state.recovery_local_state:
                         st.session_state.recovery_local_state[key] = dur_val
-
-        def send_recovery_update(
-            ath_name, stn_label, wk_s, dy_s, action_val, duration=None
-        ):
-            time_val = get_eastern_time_str() if action_val == "add" else ""
-            payload = {
-                "Week_Starting": str(wk_s).strip(),
-                "Athlete": str(ath_name).strip(),
-                "Station": str(stn_label).strip(),
-                "Day": str(dy_s).strip(),
-                "Timestamp": time_val,
-                "Action": action_val,
-            }
-            if duration is not None:
-                payload["Duration_Minutes"] = duration
-
-            try:
-                macro_url = (
-                    st.secrets.get("MACRO_URL")
-                    or st.secrets.get("Live Track")
-                    or st.secrets.get("sheets", {}).get("live_track_url")
-                )
-                if macro_url:
-                    requests.post(
-                        macro_url,
-                        data=json.dumps(payload),
-                        headers={"Content-Type": "text/plain;charset=utf-8"},
-                        allow_redirects=True,
-                        timeout=8,
-                    )
-            except Exception as ex:
-                print(f"Recovery webhook POST failed: {ex}")
 
         @st.dialog("Log Recovery Duration")
         def log_duration_modal(ath_name, stn_label, state_key, wk_s, dy_s):
@@ -4384,23 +4358,16 @@ def render_dashboard_content(season_label, season_key):
                 if st.button(
                     "Save & Log", use_container_width=True, type="primary"
                 ):
-                    st.session_state.recovery_local_state[state_key] = str(
-                        duration_val
-                    )
+                    st.session_state.recovery_local_state[state_key] = str(duration_val)
                     send_recovery_update(
-                        ath_name,
-                        stn_label,
-                        wk_s,
-                        dy_s,
-                        "add",
-                        duration=duration_val,
+                        wk_s, ath_name, stn_label, dy_s, get_eastern_time_str(), "add"
                     )
                     st.rerun()
             with col_skip:
                 if st.button("Skip Duration", use_container_width=True):
                     st.session_state.recovery_local_state[state_key] = ""
                     send_recovery_update(
-                        ath_name, stn_label, wk_s, dy_s, "add", duration=""
+                        wk_s, ath_name, stn_label, dy_s, get_eastern_time_str(), "add"
                     )
                     st.rerun()
 
@@ -4415,9 +4382,7 @@ def render_dashboard_content(season_label, season_key):
             else:
                 if state_key in st.session_state.recovery_local_state:
                     del st.session_state.recovery_local_state[state_key]
-                send_recovery_update(
-                    ath_name, stn_label, wk_s, dy_s, "remove"
-                )
+                send_recovery_update(wk_s, ath_name, stn_label, dy_s, "", "remove")
 
         with rec_tab_tracker:
             st.markdown(
@@ -4435,9 +4400,7 @@ def render_dashboard_content(season_label, season_key):
                 if selected_rec_monday.weekday() != 0:
                     selected_rec_monday = (
                         selected_rec_monday
-                        - datetime.timedelta(
-                            days=selected_rec_monday.weekday()
-                        )
+                        - datetime.timedelta(days=selected_rec_monday.weekday())
                     )
                 week_str = selected_rec_monday.strftime("%Y-%m-%d")
 
@@ -4515,10 +4478,7 @@ def render_dashboard_content(season_label, season_key):
                             chk_cols = st.columns(3)
                             for s_idx, station_label in enumerate(stations):
                                 state_key = f"{str(week_str).strip()}|{str(player).strip()}|{str(station_label).strip()}|{str(selected_rec_day).strip()}"
-                                is_checked = (
-                                    state_key
-                                    in st.session_state.recovery_local_state
-                                )
+                                is_checked = state_key in st.session_state.recovery_local_state
 
                                 cb_key = f"rec_cb_{season_key}_{player.replace(' ', '_').replace(',', '')}_{station_label.replace(' ', '_').replace('(', '').replace(')', '')}_{week_str}_{selected_rec_day.replace(' ', '_')}"
 
@@ -4554,9 +4514,7 @@ def render_dashboard_content(season_label, season_key):
                 if summary_selected_monday.weekday() != 0:
                     summary_selected_monday = (
                         summary_selected_monday
-                        - datetime.timedelta(
-                            days=summary_selected_monday.weekday()
-                        )
+                        - datetime.timedelta(days=summary_selected_monday.weekday())
                     )
                 summary_week_str = summary_selected_monday.strftime("%Y-%m-%d")
 
@@ -4593,11 +4551,8 @@ def render_dashboard_content(season_label, season_key):
             )
 
             summary_df = (
-                all_summary_df[
-                    all_summary_df["Week_Starting"] == summary_week_str
-                ]
-                if not all_summary_df.empty
-                and "Week_Starting" in all_summary_df.columns
+                all_summary_df[all_summary_df["Week_Starting"] == summary_week_str]
+                if not all_summary_df.empty and "Week_Starting" in all_summary_df.columns
                 else pd.DataFrame(
                     columns=[
                         "Week_Starting",
@@ -4620,9 +4575,7 @@ def render_dashboard_content(season_label, season_key):
 
                 hrs = total_duration_all // 60
                 mins = total_duration_all % 60
-                total_time_str = (
-                    f"{hrs}h {mins}m" if hrs > 0 else f"{mins}m"
-                )
+                total_time_str = f"{hrs}h {mins}m" if hrs > 0 else f"{mins}m"
 
                 kpi_html = (
                     '<div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 24px;">'
@@ -4667,9 +4620,7 @@ def render_dashboard_content(season_label, season_key):
                     rem = m % 60
                     return f"{h}h {rem}m" if h > 0 else f"{rem}m"
 
-                stn_agg["Formatted_Duration"] = stn_agg["Total_Minutes"].apply(
-                    format_mins_str
-                )
+                stn_agg["Formatted_Duration"] = stn_agg["Total_Minutes"].apply(format_mins_str)
 
                 col_stn_chart, col_stn_tbl = st.columns([1.6, 1.2])
 
@@ -4698,9 +4649,7 @@ def render_dashboard_content(season_label, season_key):
                         xaxis=dict(
                             title=None,
                             showgrid=False,
-                            tickfont=dict(
-                                color="#475569", size=11, weight="bold"
-                            ),
+                            tickfont=dict(color="#475569", size=11, weight="bold"),
                         ),
                         yaxis=dict(
                             title="Minutes",
@@ -4759,15 +4708,9 @@ def render_dashboard_content(season_label, season_key):
                             raw_day = str(row.get("Day", ""))
                             stn = str(row.get("Station", ""))
                             dur = row.get("Duration_Minutes", 0)
-                            stn_display = (
-                                f"{stn} ({dur}m)" if dur > 0 else stn
-                            )
+                            stn_display = f"{stn} ({dur}m)" if dur > 0 else stn
                             day_key = next(
-                                (
-                                    full
-                                    for full, _ in days_order
-                                    if full in raw_day
-                                ),
+                                (full for full, _ in days_order if full in raw_day),
                                 raw_day,
                             )
                             if day_key not in day_stations_map:
@@ -4810,10 +4753,24 @@ def render_dashboard_content(season_label, season_key):
                 st.info(
                     f"No recovery data recorded for the week of {summary_week_str}."
                 )
+                
   # ==========================================
-    # MAIN TAB: TRACKING
+    # MAIN TAB: TRACKING (PostgreSQL)
     # ==========================================
     if main_tab == "Tracking":
+        if "tracking_data" not in st.session_state:
+            st.session_state.tracking_data = {}
+            live_track_df = fetch_live_tracking_sheet()
+            if not live_track_df.empty:
+                for _, row in live_track_df.iterrows():
+                    wk_v = format_date_clean(row.get("week_starting", ""))
+                    dt_v = format_date_clean(row.get("session_date", ""))
+                    ath_v = str(row.get("athlete", "")).strip()
+                    met_v = str(row.get("metric", "")).strip()
+                    cnt_v = int(pd.to_numeric(row.get("count", 0), errors="coerce") or 0)
+                    if wk_v and dt_v and ath_v and met_v:
+                        st.session_state.tracking_data[f"{wk_v}|{dt_v}|{ath_v}|{met_v}"] = cnt_v
+
         today = pd.Timestamp.now().date()
         current_monday = today - pd.Timedelta(days=today.weekday())
 
@@ -4905,8 +4862,7 @@ def render_dashboard_content(season_label, season_key):
             session_date_val = selected_track_day.split(" ")[0]
             st.markdown("<br>", unsafe_allow_html=True)
 
-            def modify_counter(p_name, metric, delta, wk_s, date_s):
-                # Safe conversion of delta to integer
+            def update_track_counter(p_name, metric, delta, wk_s, date_s):
                 try:
                     delta_int = int(delta)
                 except (TypeError, ValueError):
@@ -4928,33 +4884,8 @@ def render_dashboard_content(season_label, season_key):
                 new_val = max(0, curr + delta_int)
                 st.session_state.tracking_data[key] = new_val
 
-                macro_url = (
-                    st.secrets.get("MACRO_URL")
-                    or st.secrets.get("Live Track")
-                    or st.secrets.get("sheets", {}).get("live_track_url")
-                )
-
-                if macro_url:
-                    payload = {
-                        "tracking_logs": [{
-                            "Week_Starting": wk_clean,
-                            "Date": dt_clean,
-                            "Athlete": str(p_name).strip(),
-                            "Metric": str(metric).strip(),
-                            "Count": new_val,
-                            "Timestamp": get_eastern_time_str(),
-                        }]
-                    }
-                    try:
-                        requests.post(
-                            macro_url,
-                            data=json.dumps(payload),
-                            headers={"Content-Type": "text/plain;charset=utf-8"},
-                            allow_redirects=True,
-                            timeout=4,
-                        )
-                    except Exception as ex:
-                        print(f"Tracking auto-sync POST failed: {ex}")
+                # Save straight to Supabase PostgreSQL
+                modify_counter(wk_clean, dt_clean, p_name, metric, new_val)
 
             metrics = [
                 "Turnovers",
@@ -5019,7 +4950,7 @@ def render_dashboard_content(season_label, season_key):
                                     st.button(
                                         "-",
                                         key=f"dec_{season_key}_{player}_{metric_name}_{session_date_val}",
-                                        on_click=modify_counter,
+                                        on_click=update_track_counter,
                                         args=(
                                             player,
                                             metric_name,
@@ -5048,7 +4979,7 @@ def render_dashboard_content(season_label, season_key):
                                     st.button(
                                         "+",
                                         key=f"inc_{season_key}_{player}_{metric_name}_{session_date_val}",
-                                        on_click=modify_counter,
+                                        on_click=update_track_counter,
                                         args=(
                                             player,
                                             metric_name,
@@ -5091,19 +5022,13 @@ def render_dashboard_content(season_label, season_key):
             )
 
             if not track_df.empty:
-                filtered_wk_df = track_df[
-                    track_df["Week_Starting"] == track_week_str
-                ]
+                filtered_wk_df = track_df[track_df["Week_Starting"] == track_week_str]
 
                 total_tracking = (
-                    int(filtered_wk_df["Count"].sum())
-                    if not filtered_wk_df.empty
-                    else 0
+                    int(filtered_wk_df["Count"].sum()) if not filtered_wk_df.empty else 0
                 )
                 active_athletes = (
-                    filtered_wk_df["Athlete"].nunique()
-                    if not filtered_wk_df.empty
-                    else 0
+                    filtered_wk_df["Athlete"].nunique() if not filtered_wk_df.empty else 0
                 )
                 metric_counts = (
                     filtered_wk_df.groupby("Metric")["Count"]
@@ -5112,9 +5037,7 @@ def render_dashboard_content(season_label, season_key):
                     if not filtered_wk_df.empty
                     else pd.Series(dtype=int)
                 )
-                top_metric = (
-                    metric_counts.index[0] if not metric_counts.empty else "N/A"
-                )
+                top_metric = metric_counts.index[0] if not metric_counts.empty else "N/A"
 
                 kpi_html = (
                     '<div style="display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:24px;">'
@@ -5140,9 +5063,7 @@ def render_dashboard_content(season_label, season_key):
                     unsafe_allow_html=True,
                 )
 
-                daily_df = filtered_wk_df[
-                    filtered_wk_df["Date"] == session_date_val
-                ]
+                daily_df = filtered_wk_df[filtered_wk_df["Date"] == session_date_val]
 
                 if not daily_df.empty:
                     pivot_daily = daily_df.pivot_table(
