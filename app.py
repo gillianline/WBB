@@ -1410,7 +1410,7 @@ main_tab = st.sidebar.radio(
 st.sidebar.divider()
 st.sidebar.markdown("### DATA MANAGEMENT")
 
-if st.sidebar.button("Refresh Google Sheets Data", use_container_width=True):
+if st.sidebar.button("Refresh Data", use_container_width=True):
     st.cache_data.clear()
     if "recovery_local_state" in st.session_state:
         del st.session_state["recovery_local_state"]
